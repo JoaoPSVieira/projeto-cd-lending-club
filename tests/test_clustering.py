@@ -17,7 +17,7 @@ from sklearn.datasets import make_blobs
 from sklearn.metrics import silhouette_score
 from sklearn.mixture import GaussianMixture
 
-from lending.clustering import (PROFILE_DESCRIPTORS, PROFILE_FEATURES, BorrowerProfiles,
+from lending.clustering import (PROFILE_DESCRIPTORS, PROFILE_FEATURES, STATE_FEATURES, BorrowerProfiles,
                                 ClusterEvaluator, ClusterGrid, StateAggregator, dunn_index,
                                 euclidean_distances,
                                 cached_csv, core_distances, dbscan_scan, disjoint_halves,
@@ -508,34 +508,35 @@ def test_profiles_reject_inconsistent_lists():
 def state_table():
     """Pedidos de 3 estados, com valores que se confirmam à mão."""
     accepted = pd.DataFrame({
-        "addr_state": ["CA", "CA", "TX"],
-        "issue_d": pd.to_datetime(["2012-01-01", "2014-01-01", "2013-10-01"]),
-        "loan_amnt": [10_000.0, 20_000.0, 8_000.0],
-        "dti": [10.0, 20.0, 30.0],
-        "fico_range_low": [700.0, 720.0, 660.0],
-        "fico_range_high": [704.0, 724.0, 664.0],
-    }, index=[7, 3, 5])   # índice fora de ordem, como depois de uma filtragem
+        "addr_state": ["CA", "CA", "CA", "TX"],
+        "issue_d": pd.to_datetime(["2012-01-01", "2014-01-01", "2014-02-01", "2013-10-01"]),
+        "loan_amnt": [10_000.0, 20_000.0, 3_000.0, 8_000.0],
+        "dti": [10.0, 20.0, 90.0, 30.0],
+        "fico_range_low": [700.0, 720.0, 740.0, 660.0],
+        "fico_range_high": [704.0, 724.0, 744.0, 664.0],
+    }, index=[7, 3, 9, 5])   # índice fora de ordem, como depois de uma filtragem
     rejected = pd.DataFrame({
-        "addr_state": ["CA", "CA", "ND", None],
-        "application_date": pd.to_datetime(["2012-05-10", "2013-11-03", "2012-02-02", "2012-03-03"]),
-        "amount_requested": [5_000.0, 1_000.0, 3_000.0, 9_000.0],
-        "dti": [40.0, np.nan, 5.0, 50.0],
-        "risk_score": [600.0, 800.0, np.nan, 500.0],
+        "addr_state": ["CA", "CA", "CA", "ND", None],
+        "application_date": pd.to_datetime(["2012-05-10", "2013-11-03", "2014-06-01", "2012-02-02",
+                                            "2012-03-03"]),
+        "amount_requested": [5_000.0, 1_000.0, 12_000.0, 3_000.0, 9_000.0],
+        "dti": [40.0, np.nan, 15.0, 5.0, 50.0],
+        "risk_score": [600.0, 800.0, 900.0, np.nan, 500.0],
     })
     return StateAggregator().table(accepted, rejected).set_index("state")
 
 
 def test_state_table_combines_accepted_and_rejected(state_table):
     ca = state_table.loc["CA"]
-    assert (ca["n_applications"], ca["n_accepted"]) == (4, 2)
+    assert (ca["n_applications"], ca["n_accepted"]) == (6, 3)
     assert ca["approval_rate"] == pytest.approx(50.0)
-    assert ca["amount_accepted"] == pytest.approx(15_000)   # mediana de 10 000 e 20 000
-    assert ca["amount_rejected"] == pytest.approx(3_000)    # mediana de 5 000 e 1 000
-    assert ca["dti"] == pytest.approx(20.0)                 # mediana de 10, 20 e 40
+    assert ca["amount_accepted"] == pytest.approx(11_000)   # média (a mediana seria 10 000)
+    assert ca["amount_rejected"] == pytest.approx(6_000)    # média (a mediana seria 5 000)
+    assert ca["dti"] == pytest.approx(20.0)                 # mediana (a média seria 35)
 
 
 def test_state_risk_score_uses_only_the_months_before_the_scale_change(state_table):
-    # Ficam o aceite de 2012 (ponto médio 702) e o rejeitado de 2012 (600). Saem o aceite de
+    # Ficam o aceite de 2012 (ponto médio 702) e o rejeitado de 2012 (600). Saem os pedidos de
     # 2014 e o rejeitado de 2013-11-03, do mês em que a escala mudou
     assert state_table.loc["CA", "risk_score"] == pytest.approx((702 + 600) / 2)
     assert state_table.loc["CA", "n_risk_score"] == 2
@@ -550,7 +551,36 @@ def test_state_without_accepted_loans_stays_in_the_table(state_table):
 
 def test_applications_without_state_are_left_out(state_table):
     assert list(state_table.index) == ["CA", "ND", "TX"]
-    assert state_table["n_applications"].sum() == 6
+    assert state_table["n_applications"].sum() == 8
+
+
+def test_state_profiles_need_a_minimum_of_applications(state_table):
+    table = state_table.reset_index()
+    everyone = StateAggregator(min_applications=1).profiles(table)
+    assert list(everyone.index) == ["CA", "ND", "TX"]
+    assert list(everyone.columns) == STATE_FEATURES
+    assert list(StateAggregator(min_applications=2).profiles(table).index) == ["CA"]
+
+
+def test_state_risk_score_from_too_few_applications_becomes_missing(state_table):
+    # CA tem 6 pedidos, mas só 2 com risk score no período FICO
+    table = state_table.reset_index()
+    assert StateAggregator(min_applications=2).profiles(table).loc["CA", "risk_score"] == 651
+    profile = StateAggregator(min_applications=3).profiles(table).loc["CA"]
+    assert np.isnan(profile["risk_score"])
+    assert profile["approval_rate"] == pytest.approx(50.0)     # as outras variáveis ficam
+    assert table.set_index("state").loc["CA", "risk_score"] == 651   # a tabela não muda
+
+
+def test_state_pipeline_imputes_the_median_and_standardizes():
+    profiles = pd.DataFrame({"approval_rate": [8.0, 10.0, 12.0, 14.0],
+                             "risk_score": [630.0, 640.0, 665.0, np.nan]},
+                            index=["AL", "OH", "CA", "MS"])
+    X = StateAggregator().pipeline().fit_transform(profiles)
+    assert list(X.index) == ["AL", "OH", "CA", "MS"] and list(X.columns) == list(profiles.columns)
+    assert X.loc["MS", "risk_score"] == X.loc["OH", "risk_score"]   # 640, a mediana dos outros
+    np.testing.assert_allclose(X.mean(), 0, atol=1e-12)
+    np.testing.assert_allclose(X.std(ddof=0), 1)
 
 
 # ---------------------------------------------------------------------------------------

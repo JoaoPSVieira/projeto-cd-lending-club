@@ -117,6 +117,21 @@ PROFILE_LABELS = {
     "has_public_record": "Tem registo público",
 }
 
+# Variáveis do clustering de estados: as três do enunciado (taxa de aprovação, montantes pedidos
+# e risk score) e o DTI, que o plano acrescenta
+STATE_FEATURES = ["approval_rate", "amount_accepted", "amount_rejected", "dti", "risk_score"]
+STATE_LABELS = {
+    "approval_rate": "Taxa de aprovação (%)",
+    "amount_accepted": "Montante dos aceites (USD)",
+    "amount_rejected": "Montante dos rejeitados (USD)",
+    "dti": "DTI (%)",
+    "risk_score": "Risk score",
+}
+
+# Pedidos que um estado precisa de ter para entrar no ajuste. Há 5 estados com 47 a 211 pedidos e
+# o seguinte tem 7 844: qualquer valor entre 212 e 7 844 separa os mesmos 5
+MIN_STATE_APPLICATIONS = 1_000
+
 
 # ======================
 # = Funções auxiliares =
@@ -860,14 +875,24 @@ class StateAggregator:
     É a matéria-prima do clustering de estados: cada ponto passa a ser um estado, descrito pelos
     agregados que o enunciado indica (taxa de aprovação, montantes pedidos e risk scores).
 
+    Attributes:
+        min_applications (int): Pedidos necessários para um agregado ser usado no ajuste
+
     Methods:
-        table(accepted, rejected): Tabela de agregados
+        table(accepted, rejected): Tabela de agregados, com todos os estados
+        profiles(table): Variáveis do ajuste, só dos estados com pedidos suficientes
+        pipeline(): Pré-processamento das variáveis do ajuste, por ajustar
 
     Exemplo:
         accepted = PickleStore.load(config.ACCEPTED_DEV_PKL, expected_type=pd.DataFrame)
         rejected = PickleStore.load(config.REJECTED_DEV_PKL, expected_type=pd.DataFrame)
-        states = StateAggregator().table(accepted, rejected)
+        aggregator = StateAggregator()
+        profiles = aggregator.profiles(aggregator.table(accepted, rejected))
+        X = aggregator.pipeline().fit_transform(profiles)
     """
+
+    def __init__(self, min_applications=MIN_STATE_APPLICATIONS):
+        self.min_applications = min_applications
 
     def table(self, accepted, rejected):
         """
@@ -883,8 +908,10 @@ class StateAggregator:
             approval_rate     % de aceites no total de pedidos. O ficheiro dos aceites só tem
                               empréstimos financiados: um pedido aprovado que não chegou a ser
                               financiado não aparece em nenhum dos dois
-            amount_accepted   mediana do montante dos aceites (USD)
-            amount_rejected   mediana do montante pedido nos rejeitados (USD)
+            amount_accepted   média do montante dos aceites (USD)
+            amount_rejected   média do montante pedido nos rejeitados (USD). Média e não mediana
+                              porque os montantes são valores redondos: a mediana dos rejeitados é
+                              exatamente 10 000 em mais de metade dos estados
             dti               mediana do DTI de todos os pedidos (%). Mediana porque os
                               rejeitados têm valores até 1000%
             risk_score        média do risk score de todos os pedidos até 2013-10, os meses em
@@ -916,14 +943,48 @@ class StateAggregator:
             n_applications=("group", "size"),
             n_accepted=("is_accepted", "sum"),
             approval_rate=("is_accepted", "mean"),
-            amount_accepted=("amount_accepted", "median"),
-            amount_rejected=("amount_rejected", "median"),
+            amount_accepted=("amount_accepted", "mean"),
+            amount_rejected=("amount_rejected", "mean"),
             dti=("dti", "median"),
             risk_score=("risk_score", "mean"),
             n_risk_score=("risk_score", "count"),
         )
         table["approval_rate"] *= 100
         return table.reset_index()
+
+    def profiles(self, table):
+        """
+        Variáveis do ajuste dos estados com pedidos suficientes
+
+        A mesma regra de min_applications aplica-se duas vezes:
+            - o estado tem poucos pedidos: todos os agregados são ruído e o estado sai;
+            - o risk score vem de poucos pedidos (só conta até 2013-10): fica em falta e o estado
+              continua, descrito pelas outras variáveis. É o caso do Mississippi, que só teve
+              volume em 2014.
+
+        Parameters:
+            table (pd.DataFrame): Resultado de table()
+
+        Returns:
+            pd.DataFrame: Índice = sigla do estado; colunas STATE_FEATURES, em unidades originais
+        """
+        profiles = table[table["n_applications"] >= self.min_applications].set_index("state")
+        enough = profiles["n_risk_score"] >= self.min_applications
+        return profiles.assign(risk_score=profiles["risk_score"].where(enough))[STATE_FEATURES]
+
+    def pipeline(self):
+        """
+        Imputação pela mediana -> padronização, por ajustar
+
+        Sem log nem clipping, ao contrário dos mutuários: os agregados são médias, medianas e taxas
+        de milhares de pedidos, já sem caudas longas, e com 46 pontos os percentis 0,5 e 99,5 são
+        praticamente o mínimo e o máximo.
+
+        Returns:
+            Pipeline: Devolve um DataFrame (set_output pandas) com as colunas da entrada
+        """
+        return Pipeline([("impute", SimpleImputer(strategy="median")),
+                         ("scale", StandardScaler())]).set_output(transform="pandas")
 
 
 # ===========
