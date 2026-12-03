@@ -3,14 +3,15 @@
 Bloco 6 do plano da Parte 2. Agrupa os 466 124 empréstimos aceites de 2007-06 a 2014-12 pelo
 perfil de crédito no momento do pedido, compara três algoritmos (k-means, mistura de gaussianas
 e DBSCAN), escolhe o número de grupos, avalia a estabilidade e dá significado de negócio aos
-grupos com a taxa de juro e a taxa de *default*, calculadas depois do ajuste.
+grupos com a taxa de juro e a taxa de *default*, calculadas depois do ajuste. O clustering de
+estados está em `clustering_estados.md`.
 
 | Ficheiro | Conteúdo |
 |---|---|
-| `notebooks/04d_clustering.ipynb` | O bloco inteiro, com os resultados gravados (8 secções) |
+| `notebooks/04d_clustering.ipynb` | Secções 1 a 8, com os resultados gravados (as secções 9 a 12 são dos estados) |
 | `src/lending/clustering.py` | Variáveis e pré-processamento (`BorrowerProfiles`), medidas (`ClusterEvaluator`, `dunn_index`), grelhas (`kmeans_spec`, `gmm_spec`, `ClusterGrid`), concordância (`match_labels`), estabilidade, DBSCAN e risco dos grupos |
-| `tests/test_clustering.py` | 58 testes |
-| `reports/results/clustering_*.csv` | Resultados (secção 10 deste documento) |
+| `tests/test_clustering.py` | 69 testes (mutuários e estados) |
+| `reports/results/clustering_*.csv` | Resultados (secção 10 deste documento; os `clustering_states*.csv` são dos estados) |
 | `reports/figures/mod_clu_*.png` | Figuras do relatório |
 | `data/processed/clustering/borrowers/` | Grupo de cada empréstimo em cada configuração (fora do git) |
 
@@ -75,8 +76,8 @@ grupos com a taxa de juro e a taxa de *default*, calculadas depois do ajuste.
 | Algoritmo | Grelha | Ajuste | Tempo por configuração |
 |---|---|---|---|
 | k-means (`kmeans_spec`) | k de 2 a 10; `n_init=10`, semente 42 | 466 124 empréstimos | 1–6 s |
-| GMM (`gmm_spec`) | k de 2 a 10 x covariância `full`/`diag`; `n_init=3` | 466 124 empréstimos | 3–97 s |
-| DBSCAN (`dbscan_scan`) | `eps` de 0,8 a 2,0 x `min_samples` 8, 16, 32 | amostra de 20 000 | 1–8 s |
+| GMM (`gmm_spec`) | k de 2 a 10 x covariância `full`/`diag`; `n_init=3` | 466 124 empréstimos | 3–93 s |
+| DBSCAN (`dbscan_scan`) | `eps` de 0,8 a 2,0 x `min_samples` 8, 16, 32 | amostra de 20 000 | 1–7 s |
 
 - **Medidas internas** (`ClusterEvaluator`), sempre nos mesmos pontos:
   - WSS e Davies-Bouldin em todos os empréstimos;
@@ -250,16 +251,18 @@ Por isso não dependem da numeração do k-means.
 
 ## 11. Como correr
 
-- **Antes:** `01_preprocessamento.ipynb` (gera `aceites_dev.pkl`).
+- **Antes:** `01_preprocessamento.ipynb` (gera `aceites_dev.pkl`) e, para os estados,
+  `01b_rejeitados.ipynb` (gera `rejeitados_dev.pkl`).
 - **Como está no repositório** (`RECALCULAR = True`), o notebook calcula tudo do zero em cerca
-  de 25 minutos:
-  - grelha do GMM: ~10 min;
+  de 30 minutos:
+  - grelha do GMM: ~12 min (10 de ajuste e 2 de avaliação);
   - estabilidade: ~10 min;
-  - DBSCAN: ~2 min.
+  - DBSCAN: ~2 min;
+  - estados (secções 9 a 12): ~6 min.
 
   As saídas gravadas no notebook e os CSVs vêm dessa execução completa.
 - **Durante o desenvolvimento** usou-se `RECALCULAR = False`: as configurações e as análises já
-  guardadas são lidas em vez de recalculadas, e o notebook corre em cerca de 40 s. No fim do
+  guardadas são lidas em vez de recalculadas, e o notebook corre em cerca de 1 minuto. No fim do
   bloco voltou-se a `True` e correu-se tudo do zero. Essa execução deu os mesmos grupos e as
   mesmas medidas da execução por secções; só mudaram os tempos.
 - **Alterações a ficheiros da Parte 1 neste bloco:**
