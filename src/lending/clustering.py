@@ -3,7 +3,7 @@ Clustering: medidas internas de avaliação e estabilidade
 
 Requisitos do enunciado que este módulo serve:
     - "Apply at least two clustering algorithms. Vary their relevant hyperparameters,
-      including the number of clusters": cada configuração das grelhas (k-means, GMM) é
+      including the number of clusters": cada configuração das grelhas (k-means, GMM, Ward) é
       medida da mesma forma, com o ClusterEvaluator.
     - "For clustering, use appropriate internal measures alongside substantive
       interpretation": cotovelo (soma dos quadrados dentro dos grupos), silhueta,
@@ -59,7 +59,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
-from sklearn.cluster import DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import adjusted_rand_score, davies_bouldin_score, silhouette_score
@@ -67,12 +67,14 @@ from sklearn.mixture import GaussianMixture
 from sklearn.neighbors import NearestNeighbors
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from threadpoolctl import threadpool_limits
 
 from lending import config
 from lending.cohorts import UNKNOWN_OUTCOME, make_target
 from lending.experiment import ModelSpec
 from lending.feature_engineering import FeatureBuilder, specs_for
 from lending.features import TaskFeatures
+from lending.hypotheses import HypothesisDataExporter
 from lending.preprocessing import QuantileClipper
 from lending.storage import PickleStore
 
@@ -82,6 +84,8 @@ DUNN_SAMPLE = 5_000
 
 # Número de grupos testado no clustering de mutuários (plano da Parte 2)
 K_VALUES = list(range(2, 11))
+# E no clustering de estados: com 46 pontos, mais de 6 grupos seriam grupos de poucos estados
+STATE_K_VALUES = list(range(2, 7))
 
 # Onde ficam os resultados das grelhas (CSV, entram no Git) e os grupos de cada ponto
 # (pickles, fora do Git, como as previsões fora do fold da classificação)
@@ -115,6 +119,21 @@ PROFILE_LABELS = {
     "ever_delinquent": "Já teve atrasos",
     "has_public_record": "Tem registo público",
 }
+
+# Variáveis do clustering de estados: as três do enunciado (taxa de aprovação, montantes pedidos
+# e risk score) e o DTI, que o plano acrescenta
+STATE_FEATURES = ["approval_rate", "amount_accepted", "amount_rejected", "dti", "risk_score"]
+STATE_LABELS = {
+    "approval_rate": "Taxa de aprovação (%)",
+    "amount_accepted": "Montante dos aceites (USD)",
+    "amount_rejected": "Montante dos rejeitados (USD)",
+    "dti": "DTI (%)",
+    "risk_score": "Risk score",
+}
+
+# Pedidos que um estado precisa de ter para entrar no ajuste. Há 5 estados com 47 a 211 pedidos e
+# o seguinte tem 7 844: qualquer valor entre 212 e 7 844 separa os mesmos 5
+MIN_STATE_APPLICATIONS = 1_000
 
 
 # ======================
@@ -848,21 +867,187 @@ class BorrowerProfiles:
                          ("pre", self.preprocessor())])
 
 
+# ===================
+# = StateAggregator =
+# ===================
+
+class StateAggregator:
+    """
+    Resume os pedidos aceites e rejeitados numa tabela com uma linha por estado dos EUA
+
+    É a matéria-prima do clustering de estados: cada ponto passa a ser um estado, descrito pelos
+    agregados que o enunciado indica (taxa de aprovação, montantes pedidos e risk scores).
+
+    Attributes:
+        min_applications (int): Pedidos necessários para um agregado ser usado no ajuste
+
+    Methods:
+        table(accepted, rejected): Tabela de agregados, com todos os estados
+        profiles(table): Variáveis do ajuste, só dos estados com pedidos suficientes
+        pipeline(): Pré-processamento das variáveis do ajuste, por ajustar
+        stability(profiles, variants, specs): Grupos refeitos com outros dados vs os originais
+
+    Exemplo:
+        accepted = PickleStore.load(config.ACCEPTED_DEV_PKL, expected_type=pd.DataFrame)
+        rejected = PickleStore.load(config.REJECTED_DEV_PKL, expected_type=pd.DataFrame)
+        aggregator = StateAggregator()
+        profiles = aggregator.profiles(aggregator.table(accepted, rejected))
+        X = aggregator.pipeline().fit_transform(profiles)
+    """
+
+    def __init__(self, min_applications=MIN_STATE_APPLICATIONS):
+        self.min_applications = min_applications
+
+    def table(self, accepted, rejected):
+        """
+        Agregados por estado
+
+        As colunas equivalentes dos dois ficheiros (montante, risk score, data) são juntas pelo
+        HypothesisDataExporter, para as definições serem as mesmas dos testes de hipóteses.
+
+        Colunas do resultado:
+            state             sigla do estado (os pedidos sem estado ficam de fora)
+            n_applications    pedidos (aceites + rejeitados)
+            n_accepted        empréstimos aceites
+            approval_rate     % de aceites no total de pedidos. O ficheiro dos aceites só tem
+                              empréstimos financiados: um pedido aprovado que não chegou a ser
+                              financiado não aparece em nenhum dos dois
+            amount_accepted   média do montante dos aceites (USD)
+            amount_rejected   média do montante pedido nos rejeitados (USD). Média e não mediana
+                              porque os montantes são valores redondos: a mediana dos rejeitados é
+                              exatamente 10 000 em mais de metade dos estados
+            dti               mediana do DTI de todos os pedidos (%). Mediana porque os
+                              rejeitados têm valores até 1000%
+            risk_score        média do risk score de todos os pedidos até 2013-10, os meses em
+                              que os dois ficheiros usam a escala FICO
+            n_risk_score      pedidos que entram nessa média
+
+        Um estado sem aceites fica com amount_accepted em falta.
+
+        Parameters:
+            accepted (pd.DataFrame): Aceites do desenvolvimento (aceites_dev.pkl)
+            rejected (pd.DataFrame): Rejeitados do desenvolvimento (rejeitados_dev.pkl)
+
+        Returns:
+            pd.DataFrame: Uma linha por estado, por ordem alfabética da sigla
+        """
+        apps = HypothesisDataExporter.accepted_vs_rejected(accepted, rejected)
+        # Mesma ordem da tabela acima: primeiro os aceites, depois os rejeitados
+        for name, column in {"state": "addr_state", "dti": "dti"}.items():
+            apps[name] = pd.concat([accepted[column], rejected[column]], ignore_index=True)
+
+        is_accepted = apps["group"] == "aceite"
+        # where() põe NaN nas linhas que não contam; mediana, média e contagem ignoram os NaN
+        apps = apps.assign(is_accepted=is_accepted,
+                           amount_accepted=apps["amount"].where(is_accepted),
+                           amount_rejected=apps["amount"].where(~is_accepted),
+                           risk_score=apps["risk_score"].where(apps["same_scale_period"]))
+
+        table = apps.groupby("state").agg(
+            n_applications=("group", "size"),
+            n_accepted=("is_accepted", "sum"),
+            approval_rate=("is_accepted", "mean"),
+            amount_accepted=("amount_accepted", "mean"),
+            amount_rejected=("amount_rejected", "mean"),
+            dti=("dti", "median"),
+            risk_score=("risk_score", "mean"),
+            n_risk_score=("risk_score", "count"),
+        )
+        table["approval_rate"] *= 100
+        return table.reset_index()
+
+    def profiles(self, table):
+        """
+        Variáveis do ajuste dos estados com pedidos suficientes
+
+        A mesma regra de min_applications aplica-se duas vezes:
+            - o estado tem poucos pedidos: todos os agregados são ruído e o estado sai;
+            - o risk score vem de poucos pedidos (só conta até 2013-10): fica em falta e o estado
+              continua, descrito pelas outras variáveis. É o caso do Mississippi, que só teve
+              volume em 2014.
+
+        Parameters:
+            table (pd.DataFrame): Resultado de table()
+
+        Returns:
+            pd.DataFrame: Índice = sigla do estado; colunas STATE_FEATURES, em unidades originais
+        """
+        profiles = table[table["n_applications"] >= self.min_applications].set_index("state")
+        enough = profiles["n_risk_score"] >= self.min_applications
+        return profiles.assign(risk_score=profiles["risk_score"].where(enough))[STATE_FEATURES]
+
+    def pipeline(self):
+        """
+        Imputação pela mediana -> padronização, por ajustar
+
+        Sem log nem clipping, ao contrário dos mutuários: os agregados são médias, medianas e taxas
+        de milhares de pedidos, já sem caudas longas, e com 46 pontos os percentis 0,5 e 99,5 são
+        praticamente o mínimo e o máximo.
+
+        Returns:
+            Pipeline: Devolve um DataFrame (set_output pandas) com as colunas da entrada
+        """
+        return Pipeline([("impute", SimpleImputer(strategy="median")),
+                         ("scale", StandardScaler())]).set_output(transform="pandas")
+
+    def stability(self, profiles, variants, specs):
+        """
+        Refaz o agrupamento com outros dados e compara-o com o original
+
+        Nos mutuários, um modelo ajustado numa metade dá um grupo aos outros empréstimos. Aqui
+        isso não serve: o Ward não atribui pontos novos, e o que muda entre variantes é o próprio
+        perfil do estado (outro período, menos uma variável). Por isso cada variante passa por
+        todo o procedimento (imputação, padronização, ajuste) e comparam-se os grupos dos estados
+        que existem nas duas.
+
+        Parameters:
+            profiles (pd.DataFrame): Perfis de referência (índice = estado), de profiles()
+            variants (dict[tuple[str, str], pd.DataFrame]): (teste, variante) -> perfis alterados
+            specs (list[ModelSpec]): Algoritmos e grelhas (n_clusters)
+
+        Returns:
+            pd.DataFrame: Uma linha por algoritmo, k e variante, com o número de estados em
+                comum, o ARI e a fração de estados no grupo correspondente (matched)
+        """
+        def groups(table, spec, params):
+            X = self.pipeline().fit_transform(table)
+            return pd.Series(spec.make(params).fit_predict(X), index=table.index)
+
+        rows = []
+        # Com 46 pontos, coordenar vários threads demora mais do que o cálculo (3 s contra 0,5 s)
+        with threadpool_limits(limits=1):
+            for spec in specs:
+                for _, params in spec.configs():
+                    reference = groups(profiles, spec, params)
+                    for (test, variant), table in variants.items():
+                        other = groups(table, spec, params)
+                        common = reference.index.intersection(other.index)
+                        rows.append({"modelo": spec.name, "k": params["n_clusters"],
+                                     "teste": test, "variante": variant, "estados": len(common),
+                                     "ari": adjusted_rand_score(reference[common], other[common]),
+                                     "matched": matched_share(reference[common], other[common])})
+        return pd.DataFrame(rows)
+
+
 # ===========
 # = Grelhas =
 # ===========
 
-def kmeans_spec(k_values=K_VALUES):
+def kmeans_spec(k_values=K_VALUES, n_init=10):
     """
     Grelha do k-means: número de grupos k
 
-    n_init=10: o k-means converge para um mínimo local que depende dos centros iniciais;
-    corre 10 inícios (k-means++) e fica o de menor WSS. random_state fixa os inícios.
+    O k-means converge para um mínimo local que depende dos centros iniciais: corre n_init
+    inícios (k-means++) e fica o de menor WSS. random_state fixa os inícios.
+
+    Parameters:
+        n_init (int): 10 chega nos mutuários. Nos 46 estados usa-se 1 000, porque com tão
+            poucos pontos há muitos mínimos locais e os grupos mudavam com a semente
 
     Returns:
         ModelSpec: Mesmo formato das grelhas da classificação e da regressão
     """
-    factory = partial(KMeans, n_init=10, random_state=config.RANDOM_SEED)
+    factory = partial(KMeans, n_init=n_init, random_state=config.RANDOM_SEED)
     return ModelSpec("k-means", factory, {"n_clusters": list(k_values)})
 
 
@@ -888,6 +1073,22 @@ def gmm_spec(k_values=K_VALUES, covariance_types=("full", "diag"), max_train_row
     factory = partial(GaussianMixture, n_init=3, random_state=config.RANDOM_SEED)
     grid = {"n_components": list(k_values), "covariance_type": list(covariance_types)}
     return ModelSpec("GMM", factory, grid, max_train_rows=max_train_rows)
+
+
+def ward_spec(k_values=STATE_K_VALUES):
+    """
+    Grelha do hierárquico aglomerativo com ligação de Ward: número de grupos k
+
+    Começa com cada ponto no seu grupo e junta, em cada passo, os dois grupos cuja fusão faz
+    subir menos a WSS. Cada k é um corte da mesma árvore. É determinístico (não tem semente)
+    e precisa das distâncias entre todos os pares de pontos, por isso só serve para poucos
+    pontos (os estados), e não para os 466 124 empréstimos.
+
+    Returns:
+        ModelSpec
+    """
+    return ModelSpec("Ward", partial(AgglomerativeClustering, linkage="ward"),
+                     {"n_clusters": list(k_values)})
 
 
 def model_info(model, X_fit):
@@ -928,7 +1129,8 @@ class ClusterGrid:
 
     Para cada configuração de cada ModelSpec:
         1. ajusta o modelo em X (ou numa amostra de spec.max_train_rows linhas, semente 42);
-        2. atribui um grupo a TODOS os pontos de X (predict);
+        2. atribui um grupo a TODOS os pontos de X (predict; o Ward não o tem e usa os grupos
+           do próprio ajuste, que por isso não pode ser numa amostra);
         3. mede o agrupamento com o ClusterEvaluator (sempre nos mesmos pontos);
         4. grava uma linha no CSV de resultados e os grupos de cada ponto num pickle.
 
@@ -982,12 +1184,15 @@ class ClusterGrid:
                 if (spec.name, cid) in done:
                     continue
                 model = spec.make(params)
+                can_predict = hasattr(model, "predict")
+                if not can_predict and len(fit_rows) < len(X):
+                    raise ValueError(f"{spec.name} não tem predict: o ajuste tem de usar todos os pontos.")
                 start = time.perf_counter()
                 model.fit(X[fit_rows])
                 fit_seconds = time.perf_counter() - start
 
                 start = time.perf_counter()
-                labels = model.predict(X).astype("int16")
+                labels = (model.predict(X) if can_predict else model.labels_).astype("int16")
                 predict_seconds = time.perf_counter() - start
 
                 start = time.perf_counter()

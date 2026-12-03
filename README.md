@@ -94,7 +94,7 @@ Parte 2 (modelação):
     ```
     A grelha tem 252 ajustes (cerca de 35 minutos de treino). Se for interrompida, o mesmo comando continua onde parou; `--models` e `--exclude` correm só parte dos modelos. O notebook lê os resultados e não volta a treinar a grelha.
 11. `04c_classificacao.ipynb`: classificação: os 8 modelos na validação cruzada, comparação, interpretação e modelo final (cerca de 25 minutos; ver `docs/04_modelos/classificacao.md`)
-12. `04d_clustering.ipynb`: clustering de mutuários: k-means, GMM e DBSCAN, escolha de k, estabilidade e risco dos quatro grupos (gravado com `RECALCULAR = True`: calcula tudo do zero em cerca de 25 minutos; com `RECALCULAR = False` reaproveita os resultados guardados e corre em cerca de 40 segundos; ver `docs/04_modelos/clustering.md`)
+12. `04d_clustering.ipynb`: clustering de mutuários (k-means, GMM e DBSCAN) e de estados (k-means e hierárquico de Ward, com aceites e rejeitados): escolha de k, estabilidade, perfil e risco dos grupos, mapa dos EUA (gravado com `RECALCULAR = True`: calcula tudo do zero em cerca de 30 minutos; com `RECALCULAR = False` reaproveita os resultados guardados e corre em cerca de 1 minuto; ver `docs/04_modelos/clustering.md` e `docs/04_modelos/clustering_estados.md`)
 13. Congelar os modelos antes do teste: grava a configuração e o limiar de cada modelo em `reports/results/<tarefa>_frozen.json` e os modelos treinados em todo o treino em `models/` (cerca de 4 minutos)
     ```text
     python scripts/freeze_models.py regression

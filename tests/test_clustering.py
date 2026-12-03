@@ -12,18 +12,19 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.spatial.distance import cdist
-from sklearn.cluster import DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.datasets import make_blobs
 from sklearn.metrics import silhouette_score
 from sklearn.mixture import GaussianMixture
 
-from lending.clustering import (PROFILE_DESCRIPTORS, PROFILE_FEATURES, BorrowerProfiles,
-                                ClusterEvaluator, ClusterGrid, dunn_index, euclidean_distances,
+from lending.clustering import (PROFILE_DESCRIPTORS, PROFILE_FEATURES, STATE_FEATURES, BorrowerProfiles,
+                                ClusterEvaluator, ClusterGrid, StateAggregator, dunn_index,
+                                euclidean_distances,
                                 cached_csv, core_distances, dbscan_scan, disjoint_halves,
                                 fit_predict, gmm_spec, group_outcomes,
                                 group_profiles, kmeans_spec, outcome_observed, proportion_ci,
                                 match_labels, matched_share, model_info, seed_stability,
-                                subset_stability, within_cluster_ss)
+                                subset_stability, ward_spec, within_cluster_ss)
 from lending.experiment import ModelSpec
 
 
@@ -500,6 +501,110 @@ def test_profiles_reject_inconsistent_lists():
 
 
 # ---------------------------------------------------------------------------------------
+# Estados (StateAggregator)
+# ---------------------------------------------------------------------------------------
+
+@pytest.fixture
+def state_table():
+    """Pedidos de 3 estados, com valores que se confirmam à mão."""
+    accepted = pd.DataFrame({
+        "addr_state": ["CA", "CA", "CA", "TX"],
+        "issue_d": pd.to_datetime(["2012-01-01", "2014-01-01", "2014-02-01", "2013-10-01"]),
+        "loan_amnt": [10_000.0, 20_000.0, 3_000.0, 8_000.0],
+        "dti": [10.0, 20.0, 90.0, 30.0],
+        "fico_range_low": [700.0, 720.0, 740.0, 660.0],
+        "fico_range_high": [704.0, 724.0, 744.0, 664.0],
+    }, index=[7, 3, 9, 5])   # índice fora de ordem, como depois de uma filtragem
+    rejected = pd.DataFrame({
+        "addr_state": ["CA", "CA", "CA", "ND", None],
+        "application_date": pd.to_datetime(["2012-05-10", "2013-11-03", "2014-06-01", "2012-02-02",
+                                            "2012-03-03"]),
+        "amount_requested": [5_000.0, 1_000.0, 12_000.0, 3_000.0, 9_000.0],
+        "dti": [40.0, np.nan, 15.0, 5.0, 50.0],
+        "risk_score": [600.0, 800.0, 900.0, np.nan, 500.0],
+    })
+    return StateAggregator().table(accepted, rejected).set_index("state")
+
+
+def test_state_table_combines_accepted_and_rejected(state_table):
+    ca = state_table.loc["CA"]
+    assert (ca["n_applications"], ca["n_accepted"]) == (6, 3)
+    assert ca["approval_rate"] == pytest.approx(50.0)
+    assert ca["amount_accepted"] == pytest.approx(11_000)   # média (a mediana seria 10 000)
+    assert ca["amount_rejected"] == pytest.approx(6_000)    # média (a mediana seria 5 000)
+    assert ca["dti"] == pytest.approx(20.0)                 # mediana (a média seria 35)
+
+
+def test_state_risk_score_uses_only_the_months_before_the_scale_change(state_table):
+    # Ficam o aceite de 2012 (ponto médio 702) e o rejeitado de 2012 (600). Saem os pedidos de
+    # 2014 e o rejeitado de 2013-11-03, do mês em que a escala mudou
+    assert state_table.loc["CA", "risk_score"] == pytest.approx((702 + 600) / 2)
+    assert state_table.loc["CA", "n_risk_score"] == 2
+
+
+def test_state_without_accepted_loans_stays_in_the_table(state_table):
+    nd = state_table.loc["ND"]
+    assert nd["approval_rate"] == 0
+    assert np.isnan(nd["amount_accepted"]) and np.isnan(nd["risk_score"])
+    assert nd["n_risk_score"] == 0
+
+
+def test_applications_without_state_are_left_out(state_table):
+    assert list(state_table.index) == ["CA", "ND", "TX"]
+    assert state_table["n_applications"].sum() == 8
+
+
+def test_state_profiles_need_a_minimum_of_applications(state_table):
+    table = state_table.reset_index()
+    everyone = StateAggregator(min_applications=1).profiles(table)
+    assert list(everyone.index) == ["CA", "ND", "TX"]
+    assert list(everyone.columns) == STATE_FEATURES
+    assert list(StateAggregator(min_applications=2).profiles(table).index) == ["CA"]
+
+
+def test_state_risk_score_from_too_few_applications_becomes_missing(state_table):
+    # CA tem 6 pedidos, mas só 2 com risk score no período FICO
+    table = state_table.reset_index()
+    assert StateAggregator(min_applications=2).profiles(table).loc["CA", "risk_score"] == 651
+    profile = StateAggregator(min_applications=3).profiles(table).loc["CA"]
+    assert np.isnan(profile["risk_score"])
+    assert profile["approval_rate"] == pytest.approx(50.0)     # as outras variáveis ficam
+    assert table.set_index("state").loc["CA", "risk_score"] == 651   # a tabela não muda
+
+
+def test_state_pipeline_imputes_the_median_and_standardizes():
+    profiles = pd.DataFrame({"approval_rate": [8.0, 10.0, 12.0, 14.0],
+                             "risk_score": [630.0, 640.0, 665.0, np.nan]},
+                            index=["AL", "OH", "CA", "MS"])
+    X = StateAggregator().pipeline().fit_transform(profiles)
+    assert list(X.index) == ["AL", "OH", "CA", "MS"] and list(X.columns) == list(profiles.columns)
+    assert X.loc["MS", "risk_score"] == X.loc["OH", "risk_score"]   # 640, a mediana dos outros
+    np.testing.assert_allclose(X.mean(), 0, atol=1e-12)
+    np.testing.assert_allclose(X.std(ddof=0), 1)
+
+
+def test_state_stability_compares_the_common_states():
+    # Dois grupos de três estados, bem separados nas duas variáveis
+    profiles = pd.DataFrame({"approval_rate": [8.0, 8.1, 8.2, 15.0, 15.1, 15.2],
+                             "dti": [22.0, 22.1, 22.2, 14.0, 14.1, 14.2]},
+                            index=["AL", "AR", "KY", "CA", "NY", "WA"])
+    swapped = profiles.copy()
+    swapped.loc[["KY", "CA"]] = profiles.loc[["CA", "KY"]].to_numpy()   # KY e CA trocam de grupo
+    variants = {("estado", "AL"): profiles.drop(index="AL"),
+                ("variável", "dti"): profiles.drop(columns="dti"),
+                ("período", "troca"): swapped.iloc[::-1]}               # outra ordem das linhas
+    table = StateAggregator().stability(profiles, variants, [kmeans_spec([2]), ward_spec([2, 3])])
+
+    assert len(table) == 3 * 3                                          # variantes x configurações
+    k2 = table[table["k"] == 2].set_index(["modelo", "variante"])
+    for model in ("k-means", "Ward"):
+        assert k2.loc[(model, "AL"), "estados"] == 5                    # só os estados em comum
+        assert k2.loc[(model, "AL"), "ari"] == 1 and k2.loc[(model, "dti"), "ari"] == 1
+        assert k2.loc[(model, "troca"), "matched"] == pytest.approx(4 / 6)
+        assert k2.loc[(model, "troca"), "ari"] < 0.5
+
+
+# ---------------------------------------------------------------------------------------
 # Grelhas (ClusterGrid)
 # ---------------------------------------------------------------------------------------
 
@@ -530,6 +635,7 @@ def test_kmeans_spec_default_grid():
     assert [params["n_clusters"] for _, params in spec.configs()] == list(range(2, 11))
     model = spec.make({"n_clusters": 4})
     assert model.n_init == 10 and model.random_state == 42
+    assert kmeans_spec([4], n_init=1_000).make({"n_clusters": 4}).n_init == 1_000
 
 
 def test_grid_runs_every_configuration(grid, blobs):
@@ -597,6 +703,30 @@ def test_gmm_spec_default_grid():
     model = spec.make({"n_components": 3, "covariance_type": "diag"})
     assert model.n_init == 3 and model.random_state == 42
     assert spec.max_train_rows is None
+
+
+def test_ward_spec_default_grid():
+    spec = ward_spec()
+    assert spec.name == "Ward"
+    assert [params["n_clusters"] for _, params in spec.configs()] == list(range(2, 7))
+    assert spec.make({"n_clusters": 3}).linkage == "ward"
+
+
+def test_grid_runs_ward_without_predict(grid, blobs):
+    X, truth = blobs
+    table = grid.run(X, [ward_spec()])
+    assert len(table) == 5
+    best = table.loc[table["silhouette"].idxmax()]
+    assert json.loads(best["params"]) == {"n_clusters": 3}
+    # Um grupo por ponto, pela ordem de X
+    assert matched_share(truth, grid.labels("Ward", best["config_id"])) == 1.0
+
+
+def test_grid_rejects_a_sample_when_the_model_cannot_predict(grid, blobs):
+    X, _ = blobs
+    spec = ModelSpec("Ward", AgglomerativeClustering, {"n_clusters": [3]}, max_train_rows=200)
+    with pytest.raises(ValueError, match="predict"):
+        grid.run(X, [spec])
 
 
 def test_model_info_of_gmm_and_kmeans(blobs):
