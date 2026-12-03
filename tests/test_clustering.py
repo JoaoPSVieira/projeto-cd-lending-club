@@ -583,6 +583,27 @@ def test_state_pipeline_imputes_the_median_and_standardizes():
     np.testing.assert_allclose(X.std(ddof=0), 1)
 
 
+def test_state_stability_compares_the_common_states():
+    # Dois grupos de três estados, bem separados nas duas variáveis
+    profiles = pd.DataFrame({"approval_rate": [8.0, 8.1, 8.2, 15.0, 15.1, 15.2],
+                             "dti": [22.0, 22.1, 22.2, 14.0, 14.1, 14.2]},
+                            index=["AL", "AR", "KY", "CA", "NY", "WA"])
+    swapped = profiles.copy()
+    swapped.loc[["KY", "CA"]] = profiles.loc[["CA", "KY"]].to_numpy()   # KY e CA trocam de grupo
+    variants = {("estado", "AL"): profiles.drop(index="AL"),
+                ("variável", "dti"): profiles.drop(columns="dti"),
+                ("período", "troca"): swapped.iloc[::-1]}               # outra ordem das linhas
+    table = StateAggregator().stability(profiles, variants, [kmeans_spec([2]), ward_spec([2, 3])])
+
+    assert len(table) == 3 * 3                                          # variantes x configurações
+    k2 = table[table["k"] == 2].set_index(["modelo", "variante"])
+    for model in ("k-means", "Ward"):
+        assert k2.loc[(model, "AL"), "estados"] == 5                    # só os estados em comum
+        assert k2.loc[(model, "AL"), "ari"] == 1 and k2.loc[(model, "dti"), "ari"] == 1
+        assert k2.loc[(model, "troca"), "matched"] == pytest.approx(4 / 6)
+        assert k2.loc[(model, "troca"), "ari"] < 0.5
+
+
 # ---------------------------------------------------------------------------------------
 # Grelhas (ClusterGrid)
 # ---------------------------------------------------------------------------------------

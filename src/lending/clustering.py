@@ -67,6 +67,7 @@ from sklearn.mixture import GaussianMixture
 from sklearn.neighbors import NearestNeighbors
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from threadpoolctl import threadpool_limits
 
 from lending import config
 from lending.cohorts import UNKNOWN_OUTCOME, make_target
@@ -884,6 +885,7 @@ class StateAggregator:
         table(accepted, rejected): Tabela de agregados, com todos os estados
         profiles(table): Variáveis do ajuste, só dos estados com pedidos suficientes
         pipeline(): Pré-processamento das variáveis do ajuste, por ajustar
+        stability(profiles, variants, specs): Grupos refeitos com outros dados vs os originais
 
     Exemplo:
         accepted = PickleStore.load(config.ACCEPTED_DEV_PKL, expected_type=pd.DataFrame)
@@ -987,6 +989,44 @@ class StateAggregator:
         """
         return Pipeline([("impute", SimpleImputer(strategy="median")),
                          ("scale", StandardScaler())]).set_output(transform="pandas")
+
+    def stability(self, profiles, variants, specs):
+        """
+        Refaz o agrupamento com outros dados e compara-o com o original
+
+        Nos mutuários, um modelo ajustado numa metade dá um grupo aos outros empréstimos. Aqui
+        isso não serve: o Ward não atribui pontos novos, e o que muda entre variantes é o próprio
+        perfil do estado (outro período, menos uma variável). Por isso cada variante passa por
+        todo o procedimento (imputação, padronização, ajuste) e comparam-se os grupos dos estados
+        que existem nas duas.
+
+        Parameters:
+            profiles (pd.DataFrame): Perfis de referência (índice = estado), de profiles()
+            variants (dict[tuple[str, str], pd.DataFrame]): (teste, variante) -> perfis alterados
+            specs (list[ModelSpec]): Algoritmos e grelhas (n_clusters)
+
+        Returns:
+            pd.DataFrame: Uma linha por algoritmo, k e variante, com o número de estados em
+                comum, o ARI e a fração de estados no grupo correspondente (matched)
+        """
+        def groups(table, spec, params):
+            X = self.pipeline().fit_transform(table)
+            return pd.Series(spec.make(params).fit_predict(X), index=table.index)
+
+        rows = []
+        # Com 46 pontos, coordenar vários threads demora mais do que o cálculo (3 s contra 0,5 s)
+        with threadpool_limits(limits=1):
+            for spec in specs:
+                for _, params in spec.configs():
+                    reference = groups(profiles, spec, params)
+                    for (test, variant), table in variants.items():
+                        other = groups(table, spec, params)
+                        common = reference.index.intersection(other.index)
+                        rows.append({"modelo": spec.name, "k": params["n_clusters"],
+                                     "teste": test, "variante": variant, "estados": len(common),
+                                     "ari": adjusted_rand_score(reference[common], other[common]),
+                                     "matched": matched_share(reference[common], other[common])})
+        return pd.DataFrame(rows)
 
 
 # ===========
