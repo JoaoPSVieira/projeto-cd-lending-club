@@ -73,6 +73,7 @@ from lending.cohorts import UNKNOWN_OUTCOME, make_target
 from lending.experiment import ModelSpec
 from lending.feature_engineering import FeatureBuilder, specs_for
 from lending.features import TaskFeatures
+from lending.hypotheses import HypothesisDataExporter
 from lending.preprocessing import QuantileClipper
 from lending.storage import PickleStore
 
@@ -846,6 +847,83 @@ class BorrowerProfiles:
         """
         return Pipeline([("features", FeatureBuilder("clustering")),
                          ("pre", self.preprocessor())])
+
+
+# ===================
+# = StateAggregator =
+# ===================
+
+class StateAggregator:
+    """
+    Resume os pedidos aceites e rejeitados numa tabela com uma linha por estado dos EUA
+
+    É a matéria-prima do clustering de estados: cada ponto passa a ser um estado, descrito pelos
+    agregados que o enunciado indica (taxa de aprovação, montantes pedidos e risk scores).
+
+    Methods:
+        table(accepted, rejected): Tabela de agregados
+
+    Exemplo:
+        accepted = PickleStore.load(config.ACCEPTED_DEV_PKL, expected_type=pd.DataFrame)
+        rejected = PickleStore.load(config.REJECTED_DEV_PKL, expected_type=pd.DataFrame)
+        states = StateAggregator().table(accepted, rejected)
+    """
+
+    def table(self, accepted, rejected):
+        """
+        Agregados por estado
+
+        As colunas equivalentes dos dois ficheiros (montante, risk score, data) são juntas pelo
+        HypothesisDataExporter, para as definições serem as mesmas dos testes de hipóteses.
+
+        Colunas do resultado:
+            state             sigla do estado (os pedidos sem estado ficam de fora)
+            n_applications    pedidos (aceites + rejeitados)
+            n_accepted        empréstimos aceites
+            approval_rate     % de aceites no total de pedidos. O ficheiro dos aceites só tem
+                              empréstimos financiados: um pedido aprovado que não chegou a ser
+                              financiado não aparece em nenhum dos dois
+            amount_accepted   mediana do montante dos aceites (USD)
+            amount_rejected   mediana do montante pedido nos rejeitados (USD)
+            dti               mediana do DTI de todos os pedidos (%). Mediana porque os
+                              rejeitados têm valores até 1000%
+            risk_score        média do risk score de todos os pedidos até 2013-10, os meses em
+                              que os dois ficheiros usam a escala FICO
+            n_risk_score      pedidos que entram nessa média
+
+        Um estado sem aceites fica com amount_accepted em falta.
+
+        Parameters:
+            accepted (pd.DataFrame): Aceites do desenvolvimento (aceites_dev.pkl)
+            rejected (pd.DataFrame): Rejeitados do desenvolvimento (rejeitados_dev.pkl)
+
+        Returns:
+            pd.DataFrame: Uma linha por estado, por ordem alfabética da sigla
+        """
+        apps = HypothesisDataExporter.accepted_vs_rejected(accepted, rejected)
+        # Mesma ordem da tabela acima: primeiro os aceites, depois os rejeitados
+        for name, column in {"state": "addr_state", "dti": "dti"}.items():
+            apps[name] = pd.concat([accepted[column], rejected[column]], ignore_index=True)
+
+        is_accepted = apps["group"] == "aceite"
+        # where() põe NaN nas linhas que não contam; mediana, média e contagem ignoram os NaN
+        apps = apps.assign(is_accepted=is_accepted,
+                           amount_accepted=apps["amount"].where(is_accepted),
+                           amount_rejected=apps["amount"].where(~is_accepted),
+                           risk_score=apps["risk_score"].where(apps["same_scale_period"]))
+
+        table = apps.groupby("state").agg(
+            n_applications=("group", "size"),
+            n_accepted=("is_accepted", "sum"),
+            approval_rate=("is_accepted", "mean"),
+            amount_accepted=("amount_accepted", "median"),
+            amount_rejected=("amount_rejected", "median"),
+            dti=("dti", "median"),
+            risk_score=("risk_score", "mean"),
+            n_risk_score=("risk_score", "count"),
+        )
+        table["approval_rate"] *= 100
+        return table.reset_index()
 
 
 # ===========
