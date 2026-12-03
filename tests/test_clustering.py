@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.spatial.distance import cdist
-from sklearn.cluster import DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.datasets import make_blobs
 from sklearn.metrics import silhouette_score
 from sklearn.mixture import GaussianMixture
@@ -24,7 +24,7 @@ from lending.clustering import (PROFILE_DESCRIPTORS, PROFILE_FEATURES, STATE_FEA
                                 fit_predict, gmm_spec, group_outcomes,
                                 group_profiles, kmeans_spec, outcome_observed, proportion_ci,
                                 match_labels, matched_share, model_info, seed_stability,
-                                subset_stability, within_cluster_ss)
+                                subset_stability, ward_spec, within_cluster_ss)
 from lending.experiment import ModelSpec
 
 
@@ -614,6 +614,7 @@ def test_kmeans_spec_default_grid():
     assert [params["n_clusters"] for _, params in spec.configs()] == list(range(2, 11))
     model = spec.make({"n_clusters": 4})
     assert model.n_init == 10 and model.random_state == 42
+    assert kmeans_spec([4], n_init=1_000).make({"n_clusters": 4}).n_init == 1_000
 
 
 def test_grid_runs_every_configuration(grid, blobs):
@@ -681,6 +682,30 @@ def test_gmm_spec_default_grid():
     model = spec.make({"n_components": 3, "covariance_type": "diag"})
     assert model.n_init == 3 and model.random_state == 42
     assert spec.max_train_rows is None
+
+
+def test_ward_spec_default_grid():
+    spec = ward_spec()
+    assert spec.name == "Ward"
+    assert [params["n_clusters"] for _, params in spec.configs()] == list(range(2, 7))
+    assert spec.make({"n_clusters": 3}).linkage == "ward"
+
+
+def test_grid_runs_ward_without_predict(grid, blobs):
+    X, truth = blobs
+    table = grid.run(X, [ward_spec()])
+    assert len(table) == 5
+    best = table.loc[table["silhouette"].idxmax()]
+    assert json.loads(best["params"]) == {"n_clusters": 3}
+    # Um grupo por ponto, pela ordem de X
+    assert matched_share(truth, grid.labels("Ward", best["config_id"])) == 1.0
+
+
+def test_grid_rejects_a_sample_when_the_model_cannot_predict(grid, blobs):
+    X, _ = blobs
+    spec = ModelSpec("Ward", AgglomerativeClustering, {"n_clusters": [3]}, max_train_rows=200)
+    with pytest.raises(ValueError, match="predict"):
+        grid.run(X, [spec])
 
 
 def test_model_info_of_gmm_and_kmeans(blobs):

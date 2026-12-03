@@ -3,7 +3,7 @@ Clustering: medidas internas de avaliação e estabilidade
 
 Requisitos do enunciado que este módulo serve:
     - "Apply at least two clustering algorithms. Vary their relevant hyperparameters,
-      including the number of clusters": cada configuração das grelhas (k-means, GMM) é
+      including the number of clusters": cada configuração das grelhas (k-means, GMM, Ward) é
       medida da mesma forma, com o ClusterEvaluator.
     - "For clustering, use appropriate internal measures alongside substantive
       interpretation": cotovelo (soma dos quadrados dentro dos grupos), silhueta,
@@ -59,7 +59,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
-from sklearn.cluster import DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, AgglomerativeClustering, KMeans
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import adjusted_rand_score, davies_bouldin_score, silhouette_score
@@ -83,6 +83,8 @@ DUNN_SAMPLE = 5_000
 
 # Número de grupos testado no clustering de mutuários (plano da Parte 2)
 K_VALUES = list(range(2, 11))
+# E no clustering de estados: com 46 pontos, mais de 6 grupos seriam grupos de poucos estados
+STATE_K_VALUES = list(range(2, 7))
 
 # Onde ficam os resultados das grelhas (CSV, entram no Git) e os grupos de cada ponto
 # (pickles, fora do Git, como as previsões fora do fold da classificação)
@@ -991,17 +993,21 @@ class StateAggregator:
 # = Grelhas =
 # ===========
 
-def kmeans_spec(k_values=K_VALUES):
+def kmeans_spec(k_values=K_VALUES, n_init=10):
     """
     Grelha do k-means: número de grupos k
 
-    n_init=10: o k-means converge para um mínimo local que depende dos centros iniciais;
-    corre 10 inícios (k-means++) e fica o de menor WSS. random_state fixa os inícios.
+    O k-means converge para um mínimo local que depende dos centros iniciais: corre n_init
+    inícios (k-means++) e fica o de menor WSS. random_state fixa os inícios.
+
+    Parameters:
+        n_init (int): 10 chega nos mutuários. Nos 46 estados usa-se 1 000, porque com tão
+            poucos pontos há muitos mínimos locais e os grupos mudavam com a semente
 
     Returns:
         ModelSpec: Mesmo formato das grelhas da classificação e da regressão
     """
-    factory = partial(KMeans, n_init=10, random_state=config.RANDOM_SEED)
+    factory = partial(KMeans, n_init=n_init, random_state=config.RANDOM_SEED)
     return ModelSpec("k-means", factory, {"n_clusters": list(k_values)})
 
 
@@ -1027,6 +1033,22 @@ def gmm_spec(k_values=K_VALUES, covariance_types=("full", "diag"), max_train_row
     factory = partial(GaussianMixture, n_init=3, random_state=config.RANDOM_SEED)
     grid = {"n_components": list(k_values), "covariance_type": list(covariance_types)}
     return ModelSpec("GMM", factory, grid, max_train_rows=max_train_rows)
+
+
+def ward_spec(k_values=STATE_K_VALUES):
+    """
+    Grelha do hierárquico aglomerativo com ligação de Ward: número de grupos k
+
+    Começa com cada ponto no seu grupo e junta, em cada passo, os dois grupos cuja fusão faz
+    subir menos a WSS. Cada k é um corte da mesma árvore. É determinístico (não tem semente)
+    e precisa das distâncias entre todos os pares de pontos, por isso só serve para poucos
+    pontos (os estados), e não para os 466 124 empréstimos.
+
+    Returns:
+        ModelSpec
+    """
+    return ModelSpec("Ward", partial(AgglomerativeClustering, linkage="ward"),
+                     {"n_clusters": list(k_values)})
 
 
 def model_info(model, X_fit):
@@ -1067,7 +1089,8 @@ class ClusterGrid:
 
     Para cada configuração de cada ModelSpec:
         1. ajusta o modelo em X (ou numa amostra de spec.max_train_rows linhas, semente 42);
-        2. atribui um grupo a TODOS os pontos de X (predict);
+        2. atribui um grupo a TODOS os pontos de X (predict; o Ward não o tem e usa os grupos
+           do próprio ajuste, que por isso não pode ser numa amostra);
         3. mede o agrupamento com o ClusterEvaluator (sempre nos mesmos pontos);
         4. grava uma linha no CSV de resultados e os grupos de cada ponto num pickle.
 
@@ -1121,12 +1144,15 @@ class ClusterGrid:
                 if (spec.name, cid) in done:
                     continue
                 model = spec.make(params)
+                can_predict = hasattr(model, "predict")
+                if not can_predict and len(fit_rows) < len(X):
+                    raise ValueError(f"{spec.name} não tem predict: o ajuste tem de usar todos os pontos.")
                 start = time.perf_counter()
                 model.fit(X[fit_rows])
                 fit_seconds = time.perf_counter() - start
 
                 start = time.perf_counter()
-                labels = model.predict(X).astype("int16")
+                labels = (model.predict(X) if can_predict else model.labels_).astype("int16")
                 predict_seconds = time.perf_counter() - start
 
                 start = time.perf_counter()
