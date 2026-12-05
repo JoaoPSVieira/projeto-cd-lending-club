@@ -10,6 +10,10 @@ Uso, a partir da pasta do projeto:
     python scripts/freeze_models.py regression
     python scripts/freeze_models.py regression --final "MLP"
     python scripts/freeze_models.py classification
+    python scripts/freeze_models.py clustering      (bloco 9: o k-means k = 4 dos mutuários)
+
+O clustering é descritivo e não tem teste: não passa pela tag nem pela validação cruzada.
+Grava o modelo escolhido no notebook 04d no mesmo formato (deployment.freeze_borrower_clusters).
 
 Fontes das escolhas:
     regressão       reports/results/regression_cv.csv (grelha completa, bloco 4)
@@ -37,6 +41,7 @@ except ModuleNotFoundError:
 
 import pandas as pd
 
+from lending.deployment import freeze_borrower_clusters
 from lending.experiment import CrossValidationRunner
 from lending.final_evaluation import (TAG, TEST_PREDICTIONS_DIR, TRAIN_PKL, cv_table, fit_frozen,
                                       frozen_models, frozen_path, tag_status, task_catalog,
@@ -59,7 +64,7 @@ def check_grid(runner, catalog, data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Congela os modelos de uma tarefa antes do teste.")
-    parser.add_argument("task", choices=sorted(TRAIN_PKL))
+    parser.add_argument("task", choices=sorted(TRAIN_PKL) + ["clustering"])
     parser.add_argument("--final", help="Modelo final (por omissão: na regressão o melhor da "
                                         "validação cruzada; na classificação o do 04c)")
     parser.add_argument("--refit", action="store_true", help="Treinar de novo os já gravados")
@@ -67,7 +72,15 @@ def main(argv=None):
                         help="Congelar mesmo que o teste já tenha sido aberto ou a tag exista")
     args = parser.parse_args(argv)
 
-    opened = (TEST_PREDICTIONS_DIR / f"{args.task}.pkl").exists()
+    if args.task == "clustering":
+        record = freeze_borrower_clusters()
+        entry = record["models"][0]
+        print(f"clustering: {entry['model']} {entry['params']} em {entry['n_train']:,} empréstimos, "
+              f"{entry['fit_seconds']} s\n  grupos (%): {entry['group_shares']}\n"
+              f"  medidas internas: {entry['internal']}\nGravado: {frozen_path('clustering').name}")
+        return
+
+    opened =(TEST_PREDICTIONS_DIR / f"{args.task}.pkl").exists()
     tagged = frozen_path(args.task).exists() and tag_status(args.task) in ("ok", "diferente")
     if (opened or tagged) and not args.force:
         reason = "o teste já foi previsto" if opened else f"a tag {TAG} já tem este ficheiro"
