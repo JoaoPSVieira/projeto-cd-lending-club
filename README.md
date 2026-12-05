@@ -102,10 +102,17 @@ Parte 2 (modelação):
     ```
     Os dois JSON estão no Git com a tag `modelos-congelados`, feita antes de abrir o teste.
 14. `05_avaliacao_final.ipynb`: avaliação final no teste de 2015, corrida uma única vez depois da tag: comparação com a validação cruzada e intervalos de confiança por bootstrap, matrizes de confusão, erro ao longo de 2015, equidade e deriva das variáveis. Não treina nem escolhe nada; voltar a correr lê as previsões guardadas (ver `docs/05_avaliacao/avaliacao_final.md`)
+15. Gravar o clustering de mutuários (k-means com k = 4, a configuração escolhida no 04d) e correr `06_deployment.ipynb` (cerca de 30 segundos): os três modelos finais carregados com o hash confirmado, a previsão de um pedido, os pedidos recusados e a monitorização mês a mês de 2015 como produção simulada (ver `docs/06_deployment/plano_deployment.md`)
+    ```text
+    python scripts/freeze_models.py clustering
+    ```
+    O clustering não foi escolhido nem avaliado com o teste, por isso foi gravado depois da tag.
 
 ## Modelos treinados
 
-A pasta `models/` (cerca de 120 MB) não está no Git: está no OneDrive (https://testuma-my.sharepoint.com/:f:/g/personal/2075526_student_uma_pt/IgDK3OfdraZ4SrOc_AYTVm6JAdiibN1iMBngz0eDt4OQNiM?e=z5vsoE). Para a usar, extrair para `models/` na raiz do projeto. O notebook 05 confirma, antes de ler cada modelo, que o ficheiro é o congelado (hash SHA-256 em `reports/results/<tarefa>_frozen.json`).
+A pasta `models/` (cerca de 120 MB) não está no Git: está no OneDrive (https://testuma-my.sharepoint.com/:f:/g/personal/2075526_student_uma_pt/IgDK3OfdraZ4SrOc_AYTVm6JAdiibN1iMBngz0eDt4OQNiM?e=z5vsoE). Para a usar, extrair para `models/` na raiz do projeto, com as pastas `regression/`, `classification/` e `clustering/`. Os notebooks 05 e 06 confirmam, antes de ler cada modelo, que o ficheiro é o gravado (hash SHA-256 em `reports/results/<tarefa>_frozen.json`).
+
+Como usar os modelos noutro código (classe `ModelStore`), o que cada um recebe e devolve, o desempenho e os limites: `docs/06_deployment/fichas_modelos.md`.
 
 ## Entrega da Parte 1
 
@@ -118,10 +125,11 @@ A pasta `models/` (cerca de 120 MB) não está no Git: está no OneDrive (https:
 
 - Relatório final: em preparação
 - Sumário executivo: `reports/sumario_executivo.pdf` (`reports/relatorio/sumario_executivo.tex`)
-- Notebooks de modelação: 04a a 05, pela ordem acima
+- Notebooks de modelação: 04a a 06, pela ordem acima
 - Código: o pacote `src/lending`, os scripts em `scripts/` e os testes em `tests/`
 - Resultados: `reports/results/` (CSV de cada experiência e modelos congelados) e `reports/figures/`
 - Modelos treinados: OneDrive (ver "Modelos treinados")
+- Plano de deployment e fichas dos modelos: `docs/06_deployment/`
 - Documentação: `docs/04_modelos/` e `docs/05_avaliacao/`
 
 ## Grupo
