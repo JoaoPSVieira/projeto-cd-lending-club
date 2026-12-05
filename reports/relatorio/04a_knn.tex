@@ -1,0 +1,26 @@
+% kNN implementado de raiz (Parte 2, bloco 2). Rascunho do João.
+\subsection{kNN implementado de raiz}
+\label{sec:knn}
+
+O enunciado pede o kNN implementado de raiz, só com NumPy e com uma estrutura de dados adequada. O módulo \texttt{lending/knn.py} não importa nenhum estimador de vizinhos (um teste confirma-o) e herda do scikit-learn só a interface, para entrar nos mesmos pipelines e no mesmo protocolo dos outros modelos.
+
+\textbf{Algoritmo.} No treino guardam-se os dados. Na previsão, calcula-se a distância euclidiana de cada pedido a todos os pontos de treino, escolhem-se os $k$ mais próximos e devolve-se a média do alvo (regressão) ou a proporção de cada classe (classificação). Os vizinhos pesam todos o mesmo ou $1/d$. A distância euclidiana é adequada porque o pipeline padroniza todas as colunas. Na classificação, o voto de cada vizinho é também multiplicado pelo peso da sua classe, $n/(2\,n_c)$, como nos outros modelos com \texttt{class\_weight="balanced"}.
+
+\textbf{Estrutura de dados.} A classe \texttt{NeighborSearch} guarda o treino numa matriz contígua em \texttt{float32}, com a norma ao quadrado de cada linha calculada uma vez. As distâncias de um bloco de 256 pedidos a todo o treino calculam-se de uma só vez com $\|q-x\|^2 = \|q\|^2 + \|x\|^2 - 2\,q\cdot x$, em que o produto $q\cdot x$ é um produto de matrizes. Os $k$ menores de cada linha escolhem-se com \texttt{np.argpartition}, de custo linear, sem ordenar a linha toda. As $k$ distâncias escolhidas são recalculadas diretamente, porque a fórmula anterior perde precisão em \texttt{float32} para pontos muito próximos, e os empates resolvem-se pelo índice. Cada previsão custa $O(m\,n\,p)$ para $m$ pedidos, $n$ pontos e $p$ colunas, e cada bloco ocupa cerca de 150~MB com $n = 50\,000$.
+
+\textbf{Porque não uma KD-tree.} Com cerca de 100 colunas, as distâncias ficam todas parecidas e a árvore quase não descarta regiões (maldição da dimensionalidade). O notebook 04a mede-o (Fig.~\ref{fig:knn-kdtree}). Em dados aleatórios, a KD-tree só ganha até cerca de 5 dimensões; a 100 dimensões é 16 vezes mais lenta. Com os dados reais do último fold da regressão (50\,000 pontos de treino, 99 colunas, 2\,000 pedidos, 31 vizinhos), a força bruta demora 1,2~s e a KD-tree 25,4~s.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{sections/figures/mod_knn_kdtree_benchmark.png}
+\caption{Tempo de pesquisa dos 31 vizinhos de 1\,000 pedidos em 20\,000 pontos aleatórios: força bruta do \texttt{knn.py} contra a KD-tree do scikit-learn, usada só para comparação (escala logarítmica).}
+\label{fig:knn-kdtree}
+\end{figure}
+
+\textbf{Vários $k$ de uma vez.} As 10 configurações da grelha ($k \in \{5, 15, 31, 51, 101\}$ e dois tipos de pesos) partilham o treino e a validação de cada fold. A pesquisa devolve sempre os 101 vizinhos e fica numa cache identificada pelo conteúdo dos dados; cada configuração usa os primeiros $k$. No último fold da regressão, a primeira configuração demorou 51,5~s a prever e as outras nove 0,2~s em média.
+
+\textbf{Verificação.} Em dados aleatórios, as previsões coincidem com as do kNN de força bruta do scikit-learn: diferença nula com pesos uniformes e inferior a $10^{-7}$ com pesos pela distância (arredondamento do \texttt{float32}). Os testes cobrem ainda o tamanho dos blocos, a cache, os pesos das classes e o uso em pipelines.
+
+\textbf{Uso nas duas tarefas.} Na regressão, cada fold usa uma amostra de 50\,000 empréstimos do seu treino, como previsto no orçamento da Parte~1. Na classificação usa-se o treino inteiro do fold (até 17\,424 empréstimos) sem \texttt{dti\_with\_loan}, que é a soma de \texttt{dti} e \texttt{installment\_to\_income} e contaria duas vezes a mesma informação na distância.
+
+\textbf{Resultados.} Na regressão, a melhor configuração é $k = 31$ com pesos pela distância, com MAE de $2{,}490 \pm 0{,}153$ p.p. nos seis folds, mas a curva é plana entre $k = 15$ e $k = 51$ (2,490 a 2,511). Com pesos pela distância, o erro de treino é sempre nulo, porque cada ponto é vizinho de si próprio. Na classificação, a AUC cresce com $k$ até 0,650 em $k = 101$, no último fold, contra 0,622 da taxa de \textit{default} do grau. O kNN supera as \textit{baselines} nas duas tarefas, mas é o mais fraco dos modelos aprendidos na regressão e só fica à frente da árvore na classificação (F1 macro de $0{,}555 \pm 0{,}011$). Todas as colunas pesam o mesmo na distância, incluindo as pouco informativas, e com cerca de 100 dimensões os vizinhos são pouco "próximos".

@@ -1,0 +1,27 @@
+% Secção de construção dos modelos (Parte 2, fase 4)
+% Rascunho do João: introdução, protocolo experimental, kNN e regressão.
+% As subsecções da classificação e do clustering (Rodrigo) entram nos \input comentados no fim.
+\section{Construção dos modelos}
+\label{sec:construcao}
+
+Esta secção descreve a fase 4 do ciclo de vida: a construção, a afinação e a comparação dos modelos das três tarefas, sempre com os dados de desenvolvimento definidos na Secção~\ref{sec:split}. Todo o código está no pacote \texttt{lending} (\texttt{src/lending}), usado pelos notebooks 04a a 04d, e é coberto por testes automáticos (\texttt{pytest}). O teste de 2015 só é usado na Secção~\ref{sec:avaliacao}.
+
+\subsection{Protocolo experimental}
+\label{sec:protocolo}
+
+Os modelos supervisionados são todos avaliados pelo mesmo mecanismo, a classe \texttt{CrossValidationRunner}, que aplica a estratégia de validação definida na Secção~\ref{sec:modelos}:
+
+\begin{itemize}
+  \item \textbf{Dados e folds.} Os dados são ordenados por \texttt{issue\_d} e divididos em janelas expansíveis: seis folds trimestrais em 2013--2014 na regressão e três folds anuais (validação em 2009, 2010 e 2011) na classificação. Todos os modelos de uma tarefa usam exatamente as mesmas linhas em cada fold.
+  \item \textbf{Pipeline dentro do fold.} As features, a imputação, a limitação dos valores extremos, a padronização e a codificação das categorias são ajustadas só no treino de cada fold. O pré-processamento é ajustado uma vez por fold e partilhado pelos modelos desse fold; as \textit{baselines} usam as colunas originais.
+  \item \textbf{Paragem antecipada temporal.} O LightGBM e a MLP param com base nos 15\% de empréstimos mais recentes do treino do fold, e nunca na validação.
+  \item \textbf{Escolha.} Cada configuração é identificada por um \textit{hash} do nome do modelo e dos hiperparâmetros. A melhor configuração de cada modelo é a de melhor média da métrica principal nos folds (MAE na regressão, F1 macro na classificação), e a variação entre folds é sempre reportada. Na classificação, o limiar de decisão de cada configuração é o que maximiza o F1 macro nas previsões fora do fold de todos os folds juntos (grelha de 0,05 a 0,95).
+  \item \textbf{Registo.} Cada ajuste fica numa linha de \texttt{reports/results/<tarefa>\_cv.csv}, com as métricas e os tempos de treino e de previsão, e as previsões fora do fold ficam gravadas. A grelha pode ser interrompida e retomada sem repetir ajustes (\texttt{scripts/run\_cv.py}).
+\end{itemize}
+
+A grelha é a da Tabela~\ref{tab:mod-plano}: 40 configurações por tarefa, mais as duas \textit{baselines}, o que dá 252 ajustes na regressão e 126 na classificação. Todas as amostras e todos os modelos usam a semente 42.
+
+\input{sections/04a_knn}
+\input{sections/04b_regressao}
+% \input{sections/04c_classificacao}   % Rodrigo: MLP e classificação
+% \input{sections/04d_clustering}      % Rodrigo: mutuários e estados
