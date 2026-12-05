@@ -1,0 +1,57 @@
+{
+  "task": "clustering",
+  "final_model": "k-means",
+  "models": [
+    {
+      "model": "k-means",
+      "config_id": "d0ba895fdc",
+      "params": {
+        "n_clusters": 4
+      },
+      "threshold": null,
+      "drop_features": [],
+      "cv": null,
+      "group_names": {
+        "0": "Historial curto",
+        "1": "Rendimento alto",
+        "2": "Endividados",
+        "3": "FICO alto"
+      },
+      "group_shares": {
+        "Historial curto": 23.9,
+        "Rendimento alto": 32.5,
+        "Endividados": 27.5,
+        "FICO alto": 16.2
+      },
+      "internal": {
+        "n_clusters": 4.0,
+        "smallest_cluster_pct": 16.1689,
+        "wss": 2506656.5719,
+        "silhouette": 0.1415,
+        "davies_bouldin": 1.7827,
+        "dunn": 0.0587
+      },
+      "file": "clustering/k_means.joblib",
+      "sha256": "e3780c44548713b71f7c34bb7b851f2d609eef7ce4d69694b03d3c93bd6a97f5",
+      "size_mb": 0.2,
+      "fit_seconds": 2.3,
+      "n_train": 466124
+    }
+  ],
+  "train": {
+    "rows": 466124,
+    "first": "2007-06-01",
+    "last": "2014-12-01"
+  },
+  "frozen_at": "2026-12-05T18:42:44",
+  "git_commit": "bf5ef18",
+  "uncommitted_code_changes": false,
+  "versions": {
+    "numpy": "2.5.3",
+    "pandas": "3.0.6",
+    "scikit-learn": "1.9.1",
+    "lightgbm": "4.7.0",
+    "tensorflow": "2.21.0",
+    "keras": "3.15.1"
+  }
+}

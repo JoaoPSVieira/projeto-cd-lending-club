@@ -169,8 +169,10 @@ def test_name_groups_refuses_two_names_in_one_group():
 
 def test_real_frozen_records():
     """Os registos do projeto (no Git): não precisam dos ficheiros dos modelos para a ficha."""
-    cls, reg = ModelStore("classification"), ModelStore("regression")
+    cls, reg, clu = ModelStore("classification"), ModelStore("regression"), ModelStore("clustering")
     assert cls.card()["modelo"] == "Regressão logística final" and cls.threshold == 0.57
     assert reg.card()["modelo"] == "LightGBM" and reg.threshold is None
-    assert len(cls.columns) == 100 and len(reg.columns) == 90
+    assert len(cls.columns) == 100 and len(reg.columns) == 90 and len(clu.columns) == 13
     assert "int_rate" in cls.columns and "int_rate" not in reg.columns   # alvo da regressão
+    assert clu.card()["grupos (%)"] == {"Historial curto": 23.9, "Rendimento alto": 32.5,
+                                        "Endividados": 27.5, "FICO alto": 16.2}   # como no 04d

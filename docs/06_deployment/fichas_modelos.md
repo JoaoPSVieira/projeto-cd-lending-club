@@ -6,10 +6,13 @@ trained models should be saved and documented to enable possible future deployme
 
 Fontes dos números (não há números escritos à mão sem fonte):
 - configuração, treino, validação cruzada, ficheiro, hash e versões:
-  `reports/results/<tarefa>_frozen.json`, o mesmo que `ModelStore(<tarefa>).card()` devolve
-  (tag `modelos-congelados`);
+  `reports/results/<tarefa>_frozen.json`, o mesmo que `ModelStore(<tarefa>).card()` devolve.
+  Na regressão e na classificação, o JSON está na tag `modelos-congelados`; o do clustering foi
+  gravado no bloco 9 com `python scripts/freeze_models.py clustering`;
 - teste de 2015: `reports/results/<tarefa>_test.csv`, `classification_test_confusion.csv`,
-  `*_test_subgroups.csv` e `test_drift.csv` (notebook 05, `docs/05_avaliacao/avaliacao_final.md`).
+  `*_test_subgroups.csv` e `test_drift.csv` (notebook 05, `docs/05_avaliacao/avaliacao_final.md`);
+- clustering: `clustering_borrowers.csv`, `clustering_comparison.csv`, `clustering_stability*.csv`
+  e `clustering_groups.csv` (notebook 04d, `docs/04_modelos/clustering.md`).
 
 Os ficheiros dos modelos não estão no Git: estão na pasta `models/` do OneDrive (link no README).
 
@@ -20,9 +23,11 @@ from lending.deployment import ModelStore
 
 taxa = ModelStore("regression")        # modelo final da tarefa, lido do registo congelado
 risco = ModelStore("classification")
+perfil = ModelStore("clustering")
 
 taxa.predict(pedidos)     # coluna int_rate_prevista (p.p.)
 risco.predict(pedidos)    # colunas score e assinalado (score >= 0,57)
+perfil.predict(pedidos)   # colunas grupo (0 a 3) e nome
 risco.card()              # a parte desta ficha que vem do registo congelado
 ```
 
@@ -35,10 +40,10 @@ códigos 9 999 999 passados a valor em falta). Antes de prever, o `ModelStore`:
 
 Valores em falta são aceites, porque o pipeline os imputa.
 
-## Pré-processamento guardado (igual nos dois modelos)
+## Pré-processamento guardado (regressão e classificação)
 
 O pré-processamento está **dentro** de cada pipeline, ajustado só no treino. Em produção não se
-reajusta nada.
+reajusta nada. O do clustering é mais simples e está na sua ficha (secção 3).
 
 | Passo | O que faz |
 |---|---|
@@ -230,3 +235,99 @@ vezes maior. Por região, os falsos alarmes ficam entre 18,4% e 21,8%.
 - **Monitorização:** a percentagem assinalada e a distribuição do score todos os meses; o PSI
   das entradas; os falsos alarmes por rendimento quando os desfechos chegarem (36 meses
   depois); retreino anual (`plano_deployment.md`).
+
+---
+
+## 3. Clustering de mutuários: perfis
+
+### Identificação
+
+| Campo | Valor |
+|---|---|
+| Modelo | k-means (`KMeans`, inícios k-means++, 10 inícios, semente 42), k = 4 |
+| Configuração | `d0ba895fdc`, a mesma da grelha do notebook 04d |
+| Ficheiro | `models/clustering/k_means.joblib` (0,2 MB) |
+| SHA-256 | `e3780c44548713b71f7c34bb7b851f2d609eef7ce4d69694b03d3c93bd6a97f5` |
+| Gravado | 2026-12-05, commit `bf5ef18` (`python scripts/freeze_models.py clustering`) |
+| Versões | numpy 2.5.3, pandas 3.0.6, scikit-learn 1.9.1 |
+
+O clustering é descritivo e não tem teste, por isso não passou pela tag `modelos-congelados`.
+Foi gravado depois, com a configuração escolhida no 04d. Os grupos do modelo gravado são
+iguais, empréstimo a empréstimo, aos do 04d, nos 466 124 empréstimos.
+
+### Dados de ajuste
+
+466 124 empréstimos aceites de 2007-06 a 2014-12: todo o desenvolvimento, sem filtros
+(`coortes.md`). O teste de 2015 nunca foi usado. O ajuste demora cerca de 2 s.
+
+### Entradas e pré-processamento
+
+São 13 colunas (`ModelStore("clustering").columns`). Delas saem 8 variáveis:
+- FICO (`fico_range_low`), `dti`, `revol_util` e rendimento anual;
+- montante / rendimento e saldo rotativo / rendimento;
+- contas abertas (% do total);
+- antiguidade do crédito em anos: `issue_d` − `earliest_cr_line`. O `issue_d` só serve de data
+  de referência.
+
+As binárias (já teve atrasos, tem registo público) só descrevem os grupos e não entram no
+ajuste.
+
+Pré-processamento de cada variável, ajustado nos 466 124:
+1. `log1p`, só no rendimento;
+2. limites nos quantis 0,5% e 99,5%;
+3. mediana nos valores em falta, sem indicador de falta;
+4. padronização.
+
+### Saída
+
+`grupo` (0 a 3) e `nome`. O nome vem da regra do 04d: o grupo com a mediana mais extrema de cada
+variável dá-lhe o nome.
+
+### Os grupos
+
+| Grupo | Empréstimos | FICO | DTI (%) | Rendimento (USD) | Antiguidade (anos) | Juro médio (%) | Default* (%) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FICO alto | 16,2% | 740 | 12,6 | 70 000 | 15,1 | 10,2 | 8,6 |
+| Rendimento alto | 32,5% | 680 | 14,0 | 85 000 | 16,6 | 14,1 | 12,6 |
+| Historial curto | 23,9% | 680 | 16,4 | 46 000 | 9,6 | 14,7 | 17,8 |
+| Endividados | 27,5% | 690 | 23,5 | 55 000 | 16,5 | 14,9 | 19,1 |
+| Todos | 100% | 690 | 16,9 | 63 000 | 14,5 | 13,8 | 14,9 |
+
+Medianas, salvo o juro. *Default só nos empréstimos com o prazo terminado até 31/12/2018 (393 131).
+
+### Qualidade e estabilidade
+
+| Medida | k-means k = 4 | Referências |
+|---|---|---|
+| Silhueta (amostra de 20 000) | 0,14 | partição ao acaso −0,002; quartis do FICO 0,017 |
+| Davies–Bouldin | 1,78 | quartis do FICO 6,84; GMM diag 2,03 |
+| Dunn (amostra de 5 000) | 0,059 | quartis do FICO 0,045 |
+| Estabilidade entre sementes (ARI médio) | 0,991 | — |
+| Estabilidade entre metades disjuntas (ARI médio / mínimo) | 0,979 / 0,970 | GMM diag 0,971 / 0,966 |
+| 2007–2012 contra 2013–2014 (concordância / ARI) | 87% / 0,69 | GMM diag 79% / 0,53 |
+| Concordância com o GMM diag k = 4 | 75% | — |
+
+A silhueta de 0,14 é baixa: os dados não formam grupos naturais separados (o DBSCAN encontrou
+uma só nuvem densa). O k = 4 é uma **segmentação estável de um contínuo**, com riscos
+diferentes, e não um conjunto de grupos naturais.
+
+### Uso pretendido e limites
+
+- **Serve para:**
+  - descrever a carteira em 4 perfis com riscos diferentes (default de 8,6% a 19,1%);
+  - acompanhar a mistura de perfis ao longo do tempo: com este modelo, de 2007–2012 para
+    2013–2014, o "FICO alto" passou de 25% para 14% dos empréstimos e os "Endividados" de 21%
+    para 29%;
+  - comunicar com quem não é técnico.
+- **Não serve para:**
+  - decidir créditos: não é um modelo de risco, e o grupo resume só 8 variáveis;
+  - tratar os grupos como fronteiras naturais: perto das fronteiras, um mutuário muda de grupo
+    com pequenas mudanças.
+- **Limites:**
+  - os nomes descrevem medianas, e não todos os membros: há mutuários com FICO alto noutros
+    grupos;
+  - o grupo "Rendimento alto" separa sobretudo pelo rendimento, por isso usá-lo para decisões
+    levanta questões de equidade.
+- **Monitorização:** a percentagem de empréstimos em cada grupo todos os meses e o PSI das 8
+  variáveis. Se a mistura mudar muito ou as variáveis derivarem, ajustar de novo e rever os
+  nomes (`plano_deployment.md`).
