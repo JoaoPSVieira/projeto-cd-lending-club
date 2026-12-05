@@ -30,7 +30,7 @@ from lending.clustering import BorrowerProfiles, ClusterEvaluator, kmeans_spec
 from lending.evaluation import positive_proba
 from lending.experiment import RESULTS_DIR, TASKS, CrossValidationRunner
 from lending.final_evaluation import (MODELS_DIR, file_sha256, frozen_path, load_frozen,
-                                      load_pipeline, write_frozen)
+                                      load_pipeline, population_stability, write_frozen)
 from lending.schema import ACCEPTED_SCHEMA
 from lending.storage import PickleStore
 
@@ -40,6 +40,33 @@ DATE_KINDS = {"month_year"}
 
 # Clustering de mutuários: a escolha do notebook 04d (secção 6)
 N_GROUPS = 4
+
+# Monitorização. Limiares fixados aqui, e não afinados em 2015:
+#   PSI: a convenção de risco de crédito já usada no notebook 05 (< 0,1 estável, > 0,25 grande)
+#   viés da taxa: o MAE da validação é ~2,1 p.p.; um erro sistemático de metade disso (1 p.p.)
+#     muda o preço de todos os pedidos no mesmo sentido
+#   % assinalada: 5 p.p. de diferença face ao treino é ~40% a mais de revisões manuais
+PSI_WATCH, PSI_ALERT = 0.10, 0.25
+BIAS_WATCH, BIAS_ALERT = 0.5, 1.0
+FLAG_WATCH, FLAG_ALERT = 2.5, 5.0
+LEVELS = ["ok", "atenção", "alerta"]
+
+# Variáveis vigiadas: as do notebook 05 (deriva), sem o alvo de cada tarefa
+MONITORED = {
+    "regression": ["fico_range_low", "dti", "annual_inc", "loan_amnt", "revol_util", "emp_length",
+                   "term", "home_ownership", "purpose"],
+    "classification": ["int_rate", "grade", "fico_range_low", "dti", "annual_inc", "loan_amnt",
+                       "revol_util", "home_ownership", "purpose"],
+    "clustering": ["fico_range_low", "dti", "revol_util", "annual_inc", "loan_amnt", "open_acc",
+                   "total_acc"],
+}
+
+
+def alert_level(value, watch, alert):
+    """'ok', 'atenção' ou 'alerta', pelo valor absoluto; um valor em falta conta como 'ok'."""
+    if pd.isna(value):
+        return "ok"
+    return "alerta" if abs(value) >= alert else "atenção" if abs(value) >= watch else "ok"
 
 
 def name_groups(table, labels):
@@ -255,3 +282,86 @@ class ModelStore:
             return pd.DataFrame({"grupo": group, "nome": [names[str(g)] for g in group]},
                                 index=requests.index)
         return pd.DataFrame({"int_rate_prevista": self.pipeline.predict(X)}, index=requests.index)
+
+
+class Monitor:
+    """
+    Vigia um modelo em produção, período a período, contra os dados com que foi treinado
+
+    Três tipos de sinal, cada um com um nível (ok / atenção / alerta):
+        - deriva das entradas: o PSI de cada variável vigiada contra o treino (fica o maior);
+        - deriva das saídas, que se vê logo, sem esperar pelo alvo:
+            regressão: a taxa prevista média e, como a taxa real se conhece no pricing, o viés
+                (prevista - real) e o MAE;
+            classificação: a % assinalada contra a do treino e o PSI do score. O Default real só
+                se conhece no fim do prazo (36 meses), por isso não entra aqui;
+            clustering: a % de cada grupo e o PSI da mistura contra o treino.
+    O estado do período é o pior dos níveis, e o motivo diz que sinais o deram.
+
+    Parameters:
+        store (ModelStore): O modelo vigiado
+        reference (pd.DataFrame): Os dados de treino do modelo (as colunas de entrada)
+        columns (list[str] | None): Variáveis vigiadas; por omissão, MONITORED[tarefa]
+
+    Methods:
+        report(batch, freq="M", date_col="issue_d"): Uma linha por período
+    """
+
+    def __init__(self, store, reference, columns=None):
+        self.store = store
+        self.columns = list(columns) if columns is not None else MONITORED[store.task]
+        self.reference = reference[self.columns]
+        self.reference_out = store.predict(reference)
+
+    def _signals(self, batch, out):
+        """Os sinais de um período: dict com os valores, o estado e o motivo."""
+        psi = {c: population_stability(self.reference[c], batch[c]) for c in self.columns}
+        worst = max(psi, key=psi.get)
+        row = {"n": len(batch), "PSI máximo": psi[worst], "variável": worst}
+        levels = {f"PSI {worst}": alert_level(psi[worst], PSI_WATCH, PSI_ALERT)}
+
+        if self.store.task == "regression":
+            row["taxa prevista média"] = out["int_rate_prevista"].mean()
+            if "int_rate" in batch:
+                error = out["int_rate_prevista"] - batch["int_rate"]
+                row.update({"taxa real média": batch["int_rate"].mean(), "viés": error.mean(),
+                            "MAE": error.abs().mean()})
+                levels["viés"] = alert_level(row["viés"], BIAS_WATCH, BIAS_ALERT)
+        elif self.store.task == "classification":
+            flagged = 100 * out["assinalado"].mean()
+            change = flagged - 100 * self.reference_out["assinalado"].mean()
+            score_psi = population_stability(self.reference_out["score"], out["score"])
+            row.update({"assinalados (%)": flagged, "face ao treino (p.p.)": change,
+                        "score médio": out["score"].mean(), "PSI do score": score_psi})
+            levels["% assinalada"] = alert_level(change, FLAG_WATCH, FLAG_ALERT)
+            levels["PSI do score"] = alert_level(score_psi, PSI_WATCH, PSI_ALERT)
+        else:
+            shares = 100 * out["nome"].value_counts(normalize=True)
+            for name in self.store.entry["group_names"].values():
+                row[f"{name} (%)"] = shares.get(name, 0.0)
+            row["PSI da mistura"] = population_stability(self.reference_out["nome"], out["nome"])
+            levels["PSI da mistura"] = alert_level(row["PSI da mistura"], PSI_WATCH, PSI_ALERT)
+
+        row["estado"] = max(levels.values(), key=LEVELS.index)
+        row["motivo"] = ", ".join(s for s, level in levels.items()
+                                  if level == row["estado"] != "ok")
+        return row
+
+    def report(self, batch, freq="M", date_col="issue_d"):
+        """
+        Os sinais de cada período de um lote de pedidos (ex.: um mês de produção)
+
+        Parameters:
+            batch (pd.DataFrame): Pedidos com as colunas de entrada e date_col (e int_rate na
+                regressão, se já se conhecer, para o viés)
+            freq (str): Período do pandas ("M" mês, "Q" trimestre)
+            date_col (str): Coluna da data que define os períodos
+
+        Returns:
+            pd.DataFrame: Uma linha por período, com os sinais e o estado
+        """
+        out = self.store.predict(batch)
+        periods = batch[date_col].dt.to_period(freq)
+        rows = {str(p): self._signals(batch[periods == p], out[periods == p])
+                for p in sorted(periods.unique())}
+        return pd.DataFrame.from_dict(rows, orient="index").rename_axis("período")

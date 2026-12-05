@@ -9,7 +9,8 @@ import pytest
 from sklearn.linear_model import LogisticRegression, Ridge
 
 from lending import final_evaluation as fe
-from lending.deployment import ModelStore, freeze_borrower_clusters, name_groups
+from lending.deployment import (Monitor, ModelStore, alert_level, freeze_borrower_clusters,
+                                name_groups)
 from lending.evaluation import positive_proba
 
 COLUMNS = ["x1", "x2"]
@@ -176,3 +177,61 @@ def test_real_frozen_records():
     assert "int_rate" in cls.columns and "int_rate" not in reg.columns   # alvo da regressão
     assert clu.card()["grupos (%)"] == {"Historial curto": 23.9, "Rendimento alto": 32.5,
                                         "Endividados": 27.5, "FICO alto": 16.2}   # como no 04d
+
+
+# ---------------------------------------------------------------------------------------
+# Monitorização
+# ---------------------------------------------------------------------------------------
+
+def month(df, start):
+    return df.assign(issue_d=pd.Timestamp(start))
+
+
+def test_alert_level():
+    assert [alert_level(v, 0.1, 0.25) for v in (0.05, -0.15, 0.25, np.nan)] == \
+        ["ok", "atenção", "alerta", "ok"]
+
+
+def test_monitor_regression_input_drift_and_bias(reg):
+    store, pipe, _ = reg
+    normal = month(requests(1000, seed=1), "2015-01-01")
+    shifted = month(requests(1000, seed=2), "2015-02-01")
+    shifted["x1"] += 2                                       # a população mudou
+    biased = month(requests(1000, seed=3), "2015-03-01")
+    for df, offset in ((normal, 0), (shifted, 0), (biased, 1.5)):
+        df["int_rate"] = pipe.predict(df[COLUMNS]) - offset  # biased: o modelo prevê 1,5 p.p. a mais
+    report = Monitor(store, requests(2000), columns=COLUMNS).report(
+        pd.concat([normal, shifted, biased], ignore_index=True))
+    assert list(report.index) == ["2015-01", "2015-02", "2015-03"]
+    assert report.loc["2015-01", "estado"] == "ok" and report.loc["2015-01", "viés"] == pytest.approx(0)
+    assert report.loc["2015-01", "motivo"] == ""
+    assert report.loc["2015-02", "variável"] == "x1" and report.loc["2015-02", "PSI máximo"] > 0.25
+    assert report.loc["2015-02", ["estado", "motivo"]].tolist() == ["alerta", "PSI x1"]
+    assert report.loc["2015-03", "viés"] == pytest.approx(1.5)
+    assert report.loc["2015-03", ["estado", "motivo"]].tolist() == ["alerta", "viés"]
+    assert report.loc["2015-03", "PSI máximo"] < 0.1         # o alerta vem do viés, não das entradas
+
+
+def test_monitor_classification_flag_rate(cls):
+    store, _ = cls
+    normal = month(requests(1000, seed=1), "2015-01-01")
+    riskier = month(requests(1000, seed=2), "2015-02-01")
+    riskier["x1"] += 1                                       # mais pedidos acima do limiar
+    report = Monitor(store, requests(2000), columns=COLUMNS).report(
+        pd.concat([normal, riskier], ignore_index=True))
+    assert abs(report.loc["2015-01", "face ao treino (p.p.)"]) < 2.5
+    assert report.loc["2015-01", "estado"] == "ok"
+    assert report.loc["2015-02", "face ao treino (p.p.)"] > 5 and report.loc["2015-02", "PSI do score"] > 0.25
+    assert report.loc["2015-02", "estado"] == "alerta"
+
+
+def test_monitor_clustering_mix(tmp_path):
+    data = borrowers()
+    record = freeze_borrower_clusters(data, models_dir=tmp_path, results_path=tmp_path / "c.json")
+    store = ModelStore("clustering", record, models_dir=tmp_path)
+    new = borrowers(n=50, seed=1)
+    normal = month(new, "2015-01-01")
+    indebted = month(new[new["perfil"] == "Endividados"], "2015-02-01")
+    report = Monitor(store, data).report(pd.concat([normal, indebted], ignore_index=True))
+    assert report.loc["2015-01", "Endividados (%)"] == 25.0 and report.loc["2015-01", "PSI da mistura"] < 0.1
+    assert report.loc["2015-02", "Endividados (%)"] == 100.0 and report.loc["2015-02", "estado"] == "alerta"
