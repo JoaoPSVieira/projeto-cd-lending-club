@@ -1,0 +1,90 @@
+% Sumário executivo do projeto LendingClub (bloco 11 do plano da Parte 2)
+% Documento à parte do relatório: 2 páginas, para leitores não técnicos.
+% Números: notebook 05 (avaliação final no teste de 2015) e notebook 04d (clustering).
+\documentclass[a4paper,11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[portuguese]{babel}
+\usepackage{lmodern}
+\usepackage[a4paper,top=1.7cm,bottom=1.7cm,left=2cm,right=2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{needspace}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=2pt,topsep=3pt,parsep=0pt,leftmargin=1.4em}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\pagestyle{empty}
+
+\newcommand{\secao}[1]{\vspace{6pt}{\large\bfseries #1}\par\vspace{2pt}}
+\newcommand{\destaque}[1]{\textbf{#1}}
+
+\begin{document}
+
+{\LARGE\bfseries Sumário executivo}\par\vspace{2pt}
+{\large Previsão da taxa de juro e do risco de incumprimento na LendingClub}\par\vspace{3pt}
+{\small João Pedro Sá Vieira e Rodrigo Sousa Soares --- Ciência de Dados, Mestrado em Engenharia Informática, dezembro de 2026}\par
+\vspace{4pt}\hrule\vspace{4pt}
+
+\secao{O problema}
+A LendingClub põe em contacto quem pede dinheiro emprestado e quem o investe: para cada pedido aceite, decide a taxa de juro, e, quando o mutuário deixa de pagar, são os investidores que perdem. Com 887 mil empréstimos financiados entre 2007 e 2015, o projeto procurou responder a três perguntas: que taxa de juro a plataforma atribuiria a um pedido antes de a fixar; se um empréstimo a 3 anos vai entrar em incumprimento, no momento em que é concedido; e que tipos de mutuários e de estados existem.
+
+\secao{Como foi avaliado}
+Os modelos aprenderam só com empréstimos antigos (até 2014) e foram avaliados \destaque{uma única vez} em 2015, um ano que nunca tinham visto, depois de todas as escolhas estarem fechadas e registadas. É a situação real: um modelo construído hoje é usado nos meses seguintes. Cada modelo foi comparado com uma regra simples, que serve de termo de comparação: a taxa típica de cada prazo, para a taxa de juro, e a taxa de incumprimento de cada grau de risco atribuído pela própria LendingClub, para o risco.
+
+\secao{Principais resultados}
+\begin{enumerate}[leftmargin=1.5em]
+\item \destaque{A taxa de juro prevê-se com um erro médio de 2,7 pontos percentuais (p.p.)}, para uma taxa média de 12,6\% em 2015. É 21\% menos erro do que a regra simples (3,4~p.p.). Mas o modelo \destaque{prevê sistematicamente acima}: em média +1,7~p.p., a crescer de +1,5~p.p. em janeiro para +2,1~p.p. em novembro. Os mutuários de 2015 eram parecidos com os de 2013--2014; foi a LendingClub que passou a cobrar menos pelo mesmo perfil (a taxa média desceu de 14,1\% para 12,6\%). O modelo aprende a política de preços do passado e fica desatualizado quando ela muda.
+
+\item \destaque{O modelo de risco apanha 37 em cada 100 incumprimentos}, assinalando 22\% dos empréstimos. Entre os assinalados, 1 em cada 4 entrou em incumprimento, contra cerca de 1 em cada 7 na carteira toda (14,9\%). A capacidade de ordenar os empréstimos por risco manteve-se praticamente igual à dos anos de treino (0,66 contra 0,67, numa escala em que 0,5 é o acaso e 1 é a perfeição), apesar de 4 anos de distância e de mutuários com pior perfil em 2015. O preço: 19 em cada 100 bons pagadores também são assinalados.
+
+\item \destaque{O grau de risco da própria LendingClub ordena tão bem como o modelo.} Usado para decidir que empréstimos assinalar, o modelo é melhor do que a regra do grau, que só apanharia 9 em cada 100 incumprimentos. Mas, a ordenar todos os empréstimos por risco, o grau foi ligeiramente melhor em 2015 (0,667 contra 0,660). Um dos critérios de sucesso fixados no início era superar o grau nas duas medidas; em 2015, só foi cumprido numa. O modelo aprendeu com 2007--2011, e o grau de 2015 reflete a experiência mais recente da plataforma.
+
+\item \destaque{O modelo de risco pesa muito mais sobre os rendimentos baixos.} Assinala 53\% dos mutuários do escalão de rendimento mais baixo (menos de 36 mil dólares por ano) e 7\% do mais alto (mais de 89 mil), quando o incumprimento real é de 20\% e 11\%. Metade dos bons pagadores de rendimento mais baixo seria assinalada, contra 6\% dos de rendimento mais alto. Entre regiões e entre tipos de habitação, as diferenças são bem menores: os falsos alarmes variam entre 16\% e 23\%.
+
+\needspace{11\baselineskip}
+\item \destaque{Há quatro tipos de mutuários, com risco muito diferente} (empréstimos de 2007 a 2014). As fronteiras entre os tipos são difusas, mas a ordem de risco mantém-se de ano para ano:
+
+\vspace{2pt}
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Tipo de mutuário & \shortstack[r]{Peso na\\carteira} & Incumprimento & \shortstack[r]{Taxa de\\juro média} & \shortstack[r]{Empréstimos\\a 5 anos} \\
+\midrule
+FICO alto (melhor historial de crédito) & 16\% & 8,6\% & 10,2\% & 23\% \\
+Rendimento alto & 32\% & 12,6\% & 14,1\% & 25\% \\
+Historial curto & 24\% & 17,8\% & 14,7\% & 18\% \\
+Endividados & 28\% & 19,1\% & 14,9\% & 41\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+\vspace{-2pt}
+Os ``Endividados'' entram em incumprimento 1,5 vezes mais do que os de ``Rendimento alto'', mas pagam quase a mesma taxa. Parte da diferença vem do prazo: 41\% dos ``Endividados'' pedem a 5 anos.
+
+Os estados também se dividem em quatro grupos, que coincidem em grande parte com regiões: num bloco do Sul e do Midwest, só 9,9\% dos pedidos são financiados, em média, contra 13,7\% no grupo com mais aprovações. Mas o incumprimento quase não muda entre os grupos de estados (13,1\% a 15,1\%): para o risco, conta o perfil do mutuário e não o estado onde vive. Em ambos os casos, os grupos são uma segmentação estável, não fronteiras naturais.
+\end{enumerate}
+
+\secao{Limitações}
+\begin{itemize}
+\item \destaque{Só se conhecem os pedidos aceites.} Por cada empréstimo aceite houve cerca de 7 pedidos recusados, com um perfil de risco muito pior. Os modelos não servem para avaliar pedidos fora das regras de aprovação atuais.
+\item \destaque{O modelo de risco só cobre empréstimos a 3 anos} e foi treinado com 2007--2011, os únicos anos cujo desfecho já se conhecia no início de 2015. Os dados mais recentes ainda não tinham terminado o prazo.
+\item \destaque{A pontuação de risco serve para ordenar e assinalar, não é uma probabilidade}: não deve ser usada para estimar quantos empréstimos vão falhar nem as perdas esperadas.
+\item \destaque{O modelo de taxa reproduz a política de preços passada}: diz que taxa a LendingClub cobraria, não que taxa devia cobrar.
+\item A localização do mutuário ficou de fora dos modelos, para não discriminar por região. Os poucos empréstimos ``em risco'' (75 em 2015) foram contados como incumprimento, sem efeito prático nos resultados.
+\end{itemize}
+
+\secao{Recomendações}
+\begin{enumerate}[leftmargin=1.5em]
+\item \destaque{Retreinar o modelo de taxa todos os trimestres} e acompanhar todos os meses a diferença média entre a taxa prevista e a cobrada. Propomos retreinar logo que essa diferença passe de 0,5~p.p. em dois meses seguidos: em 2015, teria disparado logo no primeiro trimestre.
+\item \destaque{Usar o modelo de risco para escolher os empréstimos a rever por um analista, não para recusar automaticamente.} O incumprimento só se conhece 3 anos depois, por isso o sinal rápido é a percentagem de empréstimos assinalados em cada mês: em 2015 desceu de 25\% para 20\% sem o risco real descer, o que pede uma revisão do critério de alerta.
+\item \destaque{Retreinar o modelo de risco todos os anos} com os empréstimos que terminaram o prazo e voltar a compará-lo com o grau da LendingClub. Enquanto não o superar claramente, o grau deve continuar a ser a referência e o modelo uma segunda opinião.
+\item \destaque{Antes de qualquer uso automático, definir com as áreas de risco e jurídica um limite aceitável de falsos alarmes por escalão de rendimento} e medir esse valor todos os meses.
+\item \destaque{Rever o preço do segmento ``Endividados''}, comparando-o com o de ``Rendimento alto'' dentro do mesmo prazo, para confirmar se o risco adicional está a ser cobrado.
+\end{enumerate}
+
+\vfill
+{\footnotesize Os números vêm da avaliação final no teste de 2015 (420\,888 na taxa de juro e 282\,996 a 3 anos no risco) e dos agrupamentos de 2007 a 2014. Os detalhes técnicos estão no relatório final e no repositório do projeto.}
+
+\end{document}

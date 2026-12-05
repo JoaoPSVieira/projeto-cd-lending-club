@@ -88,6 +88,12 @@ interrompido, o mesmo comando continua (`--refit` treina tudo de novo).
 
 ## 3. Decisões da avaliação
 
+- **O score não é uma probabilidade.** Os modelos de classificação foram treinados com pesos das
+  classes balanceados (`class_weight="balanced"`): cada *Default* pesa cerca de 7 vezes mais do
+  que um bom empréstimo. O `predict_proba` fica, por isso, muito acima da taxa real (no teste, o
+  score médio do modelo final é 0,44 e a taxa real de *Default* é 14,9%). Serve para ordenar (AUC)
+  e para comparar com o limiar, que foi escolhido na mesma escala; não serve para estimar a taxa
+  de *Default* nem perdas esperadas.
 - **Limiar.** Cada modelo de classificação usa o limiar congelado. O limiar nunca é afinado no
   teste, mesmo que a taxa de *Default* de 2015 seja diferente da do treino.
 - **Bootstrap.** 1 000 reamostragens dos empréstimos de teste com reposição, intervalo pelos
@@ -102,8 +108,8 @@ interrompido, o mesmo comando continua (`--refit` treina tudo de novo).
   classes do enunciado (Good standing, At risk, Default), para mostrar onde caem os *At risk* que
   não existiam no treino.
 - **Mudança temporal.**
-  - O erro por mês de emissão em 2015 (MAE e viés na regressão; taxa real, % prevista e P(Default)
-    média na classificação).
+  - O erro por mês de emissão em 2015 (MAE e viés na regressão; taxa real, % prevista como
+    *Default* e score médio na classificação).
   - O PSI de cada variável principal entre o treino e o teste. Convenção habitual em risco de
     crédito: abaixo de 0,1 é estável, de 0,1 a 0,25 é moderado e acima de 0,25 é grande.
 - **Equidade.** O erro do modelo final por região dos EUA (a partir de `addr_state`, que não entra

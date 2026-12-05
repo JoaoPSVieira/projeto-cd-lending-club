@@ -504,7 +504,7 @@ class FinalEvaluation:
         Previsões de todos os modelos no teste: calculadas uma vez e depois lidas do ficheiro
 
         Returns:
-            pd.DataFrame: Uma coluna por modelo (taxa prevista ou P(Default)), pela ordem do teste
+            pd.DataFrame: Uma coluna por modelo (taxa prevista ou score de risco), pela ordem do teste
 
         Raises:
             ValueError: Se as escolhas congeladas ou a coorte de teste mudaram depois de o
@@ -671,7 +671,7 @@ class FinalEvaluation:
             flagged = p >= self.threshold(model)
             return {"n": len(part), "Default real (%)": 100 * is_pos.mean(),
                     "Default previstos (%)": 100 * flagged.mean(),
-                    "P(Default) média (%)": 100 * p.mean(),
+                    "score médio": p.mean(),   # não é uma probabilidade (pesos balanceados)
                     "recall Default": flagged[is_pos].mean() if is_pos.any() else np.nan,
                     "falsos alarmes (%)": 100 * flagged[~is_pos].mean() if (~is_pos).any() else np.nan,
                     "AUC": _weighted_auc(np.ones(len(p)), _auc_setup(is_pos, p))}
@@ -685,7 +685,11 @@ class FinalEvaluation:
         O modelo ao longo de 2015, por mês de emissão
 
         Regressão: taxa real e prevista, MAE e viés (> 0 = o modelo prevê a mais).
-        Classificação: taxa real de Default, % previstos, P(Default) média e recall.
+        Classificação: taxa real de Default, % previstos, score médio e recall.
+
+        O score é o predict_proba do pipeline. Com class_weight="balanced", não é uma
+        probabilidade calibrada: fica muito acima da taxa real de Default. Serve para ordenar
+        e para comparar com o limiar, e só a sua evolução de mês para mês tem leitura.
         """
         model = model or self.final_model
         frame = self._frame(model)
@@ -795,12 +799,9 @@ class FinalEvaluation:
             axes[0].plot(x, table["Default real (%)"], marker="o", color=CATEGORICAL[0], label="real")
             axes[0].plot(x, table["Default previstos (%)"], marker="s", color=CATEGORICAL[1],
                          label="previstos como Default")
-            axes[0].plot(x, table["P(Default) média (%)"], ls="--", color=MUTED,
-                         label="P(Default) média")
             axes[0].set_ylabel("Default (%)")
-            axes[0].set_ylim(0, 1.2 * table[["Default real (%)", "Default previstos (%)",
-                                             "P(Default) média (%)"]].to_numpy().max())
-            axes[0].legend(frameon=False, loc="lower center", ncol=3)
+            axes[0].set_ylim(0, 1.2 * table[["Default real (%)", "Default previstos (%)"]].to_numpy().max())
+            axes[0].legend(frameon=False, loc="lower center", ncol=2)
             axes[1].plot(x, table["recall Default"], marker="o", color=CATEGORICAL[0])
             axes[1].set_ylabel("recall de Default")
         else:

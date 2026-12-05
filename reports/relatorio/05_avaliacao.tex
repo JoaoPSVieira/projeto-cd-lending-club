@@ -1,0 +1,220 @@
+% Avaliação final no teste de 2015 (Parte 2, bloco 8). Rascunho do João.
+\section{Avaliação final no teste de 2015}
+\label{sec:avaliacao}
+
+Esta secção corresponde à fase 5 do ciclo de vida. O teste de 2015 foi usado uma única vez, depois de todas as escolhas estarem fechadas.
+
+\textbf{Congelamento.} O script \texttt{scripts/freeze\_models.py} gravou, para cada tarefa:
+\begin{itemize}
+  \item a melhor configuração de cada modelo e das \textit{baselines}, com as métricas da validação cruzada;
+  \item o limiar de cada modelo de classificação, escolhido nas previsões fora do fold;
+  \item o modelo final de cada tarefa: o LightGBM na regressão e a regressão logística sem \texttt{issue\_year} na classificação, com limiar 0,57.
+\end{itemize}
+Os pipelines foram treinados em todo o treino (370\,278 empréstimos na regressão; 31\,522 na classificação; a amostra de 50\,000 no kNN da regressão) e guardados com o \textit{hash} SHA-256 de cada ficheiro. O registo ficou no Git com a tag \texttt{modelos-congelados}, antes de o teste ser aberto. O notebook 05 só prevê: confirma o \textit{hash} de cada modelo, guarda as previsões e recusa continuar se alguma escolha mudar depois disso.
+
+\textbf{Expectativa registada antes do teste.} Na mensagem do commit da tag ficou escrito o que se esperava: na regressão, um MAE acima da média da validação cruzada (2,144) e perto ou acima do último fold (2,777), porque o erro crescia com o tempo; na classificação, uma AUC perto de 0,668, possivelmente abaixo. As duas expectativas confirmaram-se.
+
+\textbf{Incerteza.} Os intervalos de confiança a 95\% vêm de 1\,000 reamostragens com reposição dos empréstimos de teste (percentis 2,5 e 97,5). As diferenças entre dois modelos usam as mesmas reamostragens nos dois (\textit{bootstrap} emparelhado); uma diferença é clara quando o intervalo não contém o zero. Com centenas de milhares de empréstimos, os intervalos são estreitos e diferenças muito pequenas são claras, por isso a relevância prática julga-se pelo tamanho.
+
+\subsection{Coortes de teste}
+
+As coortes de 2015 saem das mesmas regras do treino (Secção~\ref{sec:formulacao}). A regressão usa os 420\,888 empréstimos de 2015, porque a taxa é conhecida no pedido. Na classificação saem os 137\,820 empréstimos a 60 meses (32,7\%), cujo prazo não tinha terminado na extração, e 72 ainda \textit{Current}. Ficam 282\,996: 240\,792 \textit{Good standing}, 75 \textit{At risk} (0,03\%) e 42\,129 \textit{Default}. Com os \textit{At risk} contados como \textit{Default}, a taxa é de 14,9\%, contra 12,3\% no treino.
+
+\subsection{Regressão}
+
+\begin{table}[!t]
+\caption{Regressão: validação cruzada e teste de 2015 (420\,888 empréstimos). MAE e RMSE em p.p.; IC 95\% por \textit{bootstrap}}
+\label{tab:teste-reg}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+Modelo & MAE (CV) & MAE (teste) [IC 95\%] & RMSE & R$^2$ \\
+\hline
+LightGBM (final) & $2{,}144 \pm 0{,}419$ & 2,690 [2,685; 2,696] & 3,299 & 0,416 \\
+MLP & $2{,}165 \pm 0{,}346$ & 2,718 [2,713; 2,723] & 3,276 & 0,424 \\
+Ridge & $2{,}221 \pm 0{,}332$ & 2,653 [2,648; 2,659] & 3,242 & 0,436 \\
+Random Forest & $2{,}257 \pm 0{,}292$ & 2,665 [2,659; 2,671] & 3,230 & 0,440 \\
+Árvore & $2{,}445 \pm 0{,}290$ & 2,800 [2,795; 2,807] & 3,432 & 0,368 \\
+kNN & $2{,}490 \pm 0{,}153$ & 2,837 [2,831; 2,843] & 3,472 & 0,353 \\
+Med. por prazo & $3{,}144 \pm 0{,}196$ & 3,425 [3,418; 3,433] & 4,152 & 0,075 \\
+Mediana & $3{,}512 \pm 0{,}162$ & 3,726 [3,718; 3,733] & 4,533 & $-0{,}102$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\textbf{Critério de sucesso.} O LightGBM cumpre o critério da Secção~\ref{sec:sucesso}: tem MAE inferior ao das duas \textit{baselines} na validação cruzada e no teste (2,690 contra 3,425 e 3,726). A melhoria face à mediana por prazo desce de 31,8\% na validação para 21,5\% no teste (Tabela~\ref{tab:teste-reg}).
+
+\textbf{Comparação no teste.} O Ridge (2,653) e a Random Forest (2,665) erram menos do que o LightGBM. No \textit{bootstrap} emparelhado, as diferenças são claras (+0,037 p.p., IC [0,034; 0,041], e +0,025 p.p., IC [0,022; 0,029]), mas pequenas: os quatro melhores ficam a 0,065 p.p. uns dos outros, para uma taxa média de 12,6\%. A MLP, que ganhava os três trimestres mais recentes da validação, é a pior dos quatro (2,718). A regra de escolha fixada antes da validação (o MAE médio) não mudou depois de ver o teste.
+
+\textbf{Viés ao longo de 2015.} O modelo prevê em média 1,75 p.p. acima do que a LendingClub cobrou, e a diferença cresce ao longo do ano, de +1,45 p.p. em janeiro para +2,09 p.p. em novembro (Fig.~\ref{fig:teste-reg-mes}). A taxa real média desce de 13,06\% para 12,28\%, enquanto a prevista se mantém perto de 14,3--14,5\%. Este desvio de nível explica cerca de 28\% do erro quadrático médio: sem ele, o RMSE seria de 2,80 p.p. em vez de 3,30. É também a principal razão da descida do R$^2$ de 0,603 para 0,416. As variáveis de entrada quase não mudaram entre 2013--2014 e 2015 (Tabela~\ref{tab:deriva}), mas a taxa média desceu de 14,05\% para 12,60\%. O que mudou foi o preço para o mesmo perfil, uma mudança na relação entre as variáveis e o alvo e não na população. A tendência já era visível nos últimos meses da validação (Secção~\ref{sec:regressao}).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.85\textwidth]{sections/figures/final_reg_por_mes.png}
+\caption{Regressão (LightGBM) no teste: MAE (esquerda) e viés, previsto menos real (direita), por mês de emissão em 2015.}
+\label{fig:teste-reg-mes}
+\end{figure*}
+
+\subsection{Classificação}
+
+\begin{table*}[!t]
+\caption{Classificação: validação cruzada (3 folds anuais) e teste de 2015 (282\,996 empréstimos a 36 meses). Cada modelo usa o seu limiar congelado; IC 95\% por \textit{bootstrap}}
+\label{tab:teste-cls}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|l|c|c|c|c|c|c|c|}
+\hline
+Modelo & Limiar & F1 macro (CV) & F1 macro (teste) [IC 95\%] & AUC (CV) & AUC (teste) [IC 95\%] & Recall Def. & \textit{Acc.} \\
+\hline
+Reg. logística final & 0,57 & $0{,}570 \pm 0{,}008$ & 0,569 [0,567; 0,572] & $0{,}668 \pm 0{,}020$ & 0,660 [0,658; 0,663] & 0,369 & 0,741 \\
+Reg. logística (com ano) & 0,56 & $0{,}570 \pm 0{,}010$ & 0,569 [0,567; 0,571] & $0{,}669 \pm 0{,}021$ & 0,660 [0,657; 0,663] & 0,378 & 0,737 \\
+MLP & 0,56 & $0{,}573 \pm 0{,}008$ & 0,560 [0,558; 0,562] & $0{,}666 \pm 0{,}025$ & 0,660 [0,658; 0,663] & 0,464 & 0,697 \\
+Random Forest & 0,52 & $0{,}564 \pm 0{,}021$ & 0,578 [0,576; 0,580] & $0{,}662 \pm 0{,}036$ & 0,671 [0,669; 0,674] & 0,391 & 0,744 \\
+LightGBM & 0,52 & $0{,}561 \pm 0{,}008$ & 0,567 [0,565; 0,569] & $0{,}644 \pm 0{,}031$ & 0,650 [0,647; 0,653] & 0,353 & 0,743 \\
+kNN & 0,52 & $0{,}555 \pm 0{,}011$ & 0,531 [0,529; 0,533] & $0{,}642 \pm 0{,}028$ & 0,632 [0,630; 0,635] & 0,504 & 0,646 \\
+Árvore & 0,62 & $0{,}541 \pm 0{,}011$ & 0,572 [0,570; 0,574] & $0{,}613 \pm 0{,}007$ & 0,637 [0,634; 0,640] & 0,303 & 0,769 \\
+Taxa do grau & 0,21 & $0{,}513 \pm 0{,}045$ & 0,527 [0,525; 0,529] & $0{,}630 \pm 0{,}020$ & 0,667 [0,665; 0,670] & 0,090 & 0,839 \\
+Classe maioritária & --- & $0{,}469 \pm 0{,}005$ & 0,460 [0,459; 0,460] & $0{,}500$ & 0,500 & 0,000 & 0,851 \\
+\hline
+\end{tabular}
+\end{table*}
+
+\textbf{Generalização.} O modelo final mantém no teste o desempenho da validação: F1 macro de 0,569 (CV $0{,}570 \pm 0{,}008$) e AUC de 0,660 (CV $0{,}668 \pm 0{,}020$), apesar de quatro anos de distância e de uma população com pior perfil de crédito (Secção~\ref{sec:teste-deriva}). O \textit{recall} de \textit{Default} sobe de 0,257 para 0,369, porque o modelo classifica mais empréstimos de 2015 como \textit{Default} (22,0\%). A Tabela~\ref{tab:confusao} mostra a matriz de confusão. Entre os empréstimos assinalados, 25,0\% entraram em \textit{default}, contra 14,9\% em toda a coorte. Dos 75 \textit{At risk}, que não existiam no treino, 32\% são assinalados, uma proporção próxima da dos \textit{Default}. Juntar as duas classes não tem, por isso, efeito prático no teste.
+
+\begin{table}[!t]
+\caption{Matriz de confusão do modelo final no teste (limiar 0,57), com as três classes do enunciado nas linhas. Entre parênteses, a percentagem da linha}
+\label{tab:confusao}
+\centering
+\begin{tabular}{|l|r|r|}
+\hline
+Real \textbackslash{} previsto & \textit{Good standing} & \textit{Default} \\
+\hline
+\textit{Good standing} & 194\,006 (80,6\%) & 46\,786 (19,4\%) \\
+\textit{At risk} & 51 (68,0\%) & 24 (32,0\%) \\
+\textit{Default} & 26\,578 (63,1\%) & 15\,551 (36,9\%) \\
+\hline
+\end{tabular}
+\end{table}
+
+\textbf{Comparação no teste.} No \textit{bootstrap} emparelhado:
+\begin{itemize}
+  \item a Random Forest supera o modelo final no F1 macro (+0,009) e na AUC (+0,011);
+  \item a regressão logística com e sem \texttt{issue\_year} dá praticamente o mesmo resultado (diferença de AUC de 0,0005), por isso tirar o ano não custou nada;
+  \item a MLP, a melhor na validação, empata na AUC e fica abaixo no F1 macro ($-0{,}010$);
+  \item a árvore tem um F1 macro ligeiramente maior (+0,003), mas uma AUC muito menor ($-0{,}023$).
+\end{itemize}
+
+\textbf{Critério de sucesso.} Na validação cruzada, o modelo final supera as duas \textit{baselines} em F1 macro (0,570 contra 0,513 e 0,469) e em AUC (0,668 contra 0,630 e 0,500). No teste, supera-as em F1 macro (0,569 contra 0,527 e 0,460), mas \textbf{não} em AUC: a taxa de \textit{default} do grau chega a 0,667, contra 0,660 (diferença de $-0{,}007$, IC [$-0{,}009$; $-0{,}005$]). O critério da Secção~\ref{sec:sucesso} cumpre-se, portanto, só em parte no teste.
+\begin{itemize}
+  \item O grau de 2015 é o modelo de risco da própria LendingClub, construído com dados mais recentes do que os nossos (2007--2011). A vantagem de ordenação que o modelo tinha na validação (0,668 contra 0,630) desaparece quatro anos depois.
+  \item Como regra de decisão, o modelo continua muito melhor: com o seu limiar, a regra do grau só apanha 9\% dos \textit{defaults}, contra 37\% do modelo.
+\end{itemize}
+
+\textbf{Ao longo de 2015.} A AUC mensal mantém-se entre 0,65 e 0,67, e a taxa real de \textit{default} entre 14\% e 15,7\%. Mas a percentagem de empréstimos assinalados desce de 24,9\% em janeiro para 20,5\% em dezembro (Fig.~\ref{fig:teste-cls-mes}), e com ela o \textit{recall} (de 0,40 para 0,35) e os falsos alarmes (de 22,3\% para 17,8\%). Uma explicação plausível, que não foi testada, liga as duas tarefas:
+\begin{itemize}
+  \item a taxa de juro é um preditor do modelo (\textit{odds ratio} de 1,24 por desvio-padrão);
+  \item como se viu na regressão, a taxa média desceu ao longo de 2015, sem que o risco descesse.
+\end{itemize}
+O modelo continua a ordenar bem, mas o limiar fixo deixa de corresponder ao mesmo risco.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.85\textwidth]{sections/figures/final_cls_por_mes.png}
+\caption{Classificação (modelo final) no teste: taxa real de \textit{default} e percentagem de empréstimos classificados como \textit{Default} (esquerda) e \textit{recall} de \textit{Default} (direita), por mês de emissão em 2015.}
+\label{fig:teste-cls-mes}
+\end{figure*}
+
+\textbf{O score não é uma probabilidade.} Os modelos foram treinados com pesos das classes balanceados, e cada \textit{Default} pesa cerca de 7 vezes mais do que um bom empréstimo. O score médio do modelo final no teste é 0,44, para uma taxa real de 14,9\%. O score serve para ordenar e para comparar com o limiar, escolhido na mesma escala, mas não serve para estimar a taxa de \textit{default} nem perdas esperadas.
+
+\subsection{Mudança temporal nas variáveis}
+\label{sec:teste-deriva}
+
+A Tabela~\ref{tab:deriva} compara as variáveis principais entre o treino e o teste com o PSI (\textit{population stability index}): abaixo de 0,1 é estável, entre 0,1 e 0,25 é uma mudança moderada e acima de 0,25 é uma mudança grande.
+\begin{itemize}
+  \item \textbf{Regressão.} Os mutuários de 2015 são parecidos com os de 2013--2014: todos os PSI são inferiores a 0,04. Só a taxa mudou (PSI 0,126).
+  \item \textbf{Classificação.} Entre 2007--2011 e 2015, a população mudou muito:
+  \begin{itemize}
+    \item mais consolidação de dívidas (45\% para 57\%);
+    \item DTI mais alto (13,1 para 18,5);
+    \item FICO mais baixo (713 para 694);
+    \item montantes maiores (9\,534 para 12\,806 USD).
+  \end{itemize}
+  A taxa média, porém, ficou quase igual (11,23\% e 11,28\%). Também aqui, um perfil mais arriscado pagou o mesmo, o que é coerente com o viés da regressão. É a limitação já prevista na Parte~1: o classificador aprende com anos em que a LendingClub era mais seletiva.
+\end{itemize}
+
+\begin{table}[!t]
+\caption{Deriva das variáveis entre o treino e o teste: média (ou categoria mais frequente) e PSI}
+\label{tab:deriva}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|l|l|r|r|r|}
+\hline
+Tarefa & Variável & Treino & Teste & PSI \\
+\hline
+Regressão & \texttt{int\_rate} (alvo) & 14,05 & 12,60 & 0,126 \\
+ & \texttt{dti} & 17,74 & 19,15 & 0,035 \\
+ & \texttt{revol\_util} & 56,74 & 53,84 & 0,019 \\
+ & restantes 7 & --- & --- & $\leq 0{,}011$ \\
+\hline
+Classificação & \texttt{purpose} (cons. dívidas) & 45\% & 57\% & 0,485 \\
+ & \texttt{dti} & 13,07 & 18,48 & 0,429 \\
+ & \texttt{fico\_range\_low} & 713,1 & 693,6 & 0,371 \\
+ & \texttt{loan\_amnt} & 9\,534 & 12\,806 & 0,199 \\
+ & \texttt{revol\_util} & 48,03 & 52,28 & 0,154 \\
+ & \texttt{int\_rate} & 11,23 & 11,28 & 0,130 \\
+ & \texttt{grade} (moda) & A (31\%) & B (32\%) & 0,060 \\
+ & alvo (\% \textit{Default}) & 12,3\% & 14,9\% & 0,006 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Equidade}
+
+As variáveis geográficas ficaram fora dos modelos (Parte~1). A região dos EUA, calculada a partir de \texttt{addr\_state}, é usada só para medir o erro de cada grupo, como prometido na Parte~1.
+\begin{itemize}
+  \item \textbf{Região.} Na regressão, o viés vai de 1,67 a 1,81 p.p. e o MAE de 2,66 a 2,73 entre as quatro regiões. Na classificação, os falsos alarmes vão de 18,4\% a 21,8\% e a AUC de 0,656 a 0,671. Deixar a geografia de fora não cria um erro sistemático em nenhuma região. O clustering de estados mostra, além disso, que o \textit{default} quase não muda entre grupos de estados.
+  \item \textbf{Habitação.} Os falsos alarmes são maiores para quem arrenda (22,6\%) do que para quem tem hipoteca (16,1\%), mas acompanham a taxa real de \textit{default} (17,7\% e 12,1\%).
+  \item \textbf{Rendimento} (Tabela~\ref{tab:equidade}). É o resultado mais importante desta análise:
+  \begin{itemize}
+    \item o modelo assinala 53,4\% do quintil mais baixo e 6,8\% do mais alto (7,8 vezes mais), quando a taxa real de \textit{default} é só 1,8 vezes maior (20,4\% contra 11,1\%);
+    \item metade dos bons pagadores de rendimento mais baixo seria assinalada (49,9\%), contra 5,9\% no quintil mais alto;
+    \item a AUC dentro do grupo é também a mais baixa no quintil inferior (0,621).
+  \end{itemize}
+  As taxas de erro diferem muito entre grupos. O rendimento é uma variável legítima numa decisão de crédito, mas está correlacionado com características protegidas, e um uso automático do modelo poria o peso dos falsos alarmes sobre os rendimentos baixos. Na regressão, o efeito é o inverso e menor: o viés cresce com o rendimento (de +1,45 p.p. no quintil mais baixo a +2,07 no mais alto).
+\end{itemize}
+
+\begin{table}[!t]
+\caption{Classificação (modelo final) por quintil de rendimento anual (limites do treino), no teste}
+\label{tab:equidade}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+Rendimento & \textit{Default} real & Assinalados & Falsos alarmes & Recall \\
+\hline
+$<$ 36 mil USD & 20,4\% & 53,4\% & 49,9\% & 0,67 \\
+36--50 mil & 16,9\% & 30,0\% & 27,3\% & 0,43 \\
+50--65 mil & 15,2\% & 20,6\% & 18,2\% & 0,34 \\
+65--89 mil & 13,8\% & 13,7\% & 12,0\% & 0,24 \\
+$\geq$ 89 mil & 11,1\% & 6,8\% & 5,9\% & 0,15 \\
+\hline
+Total & 14,9\% & 22,0\% & 19,4\% & 0,37 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Viés de seleção e \textit{follow-up} desigual}
+
+\begin{itemize}
+  \item \textbf{Viés de seleção.} Os modelos só viram empréstimos aceites, e o teste também só tem empréstimos aceites. No desenvolvimento, por cada empréstimo aceite houve cerca de 7 pedidos rejeitados, com um \textit{risk score} muito mais baixo (Secção~\ref{sec:testes}). Os resultados valem para a população que a LendingClub aprovou, não para todos os pedidos, e os modelos não devem ser aplicados fora das regras de aprovação da plataforma.
+  \item \textbf{\textit{Follow-up} desigual.} Resolve-se pelo desenho da coorte: a classificação só usa empréstimos a 36 meses com o prazo terminado antes da extração. O custo é a cobertura. O modelo de risco não cobre os empréstimos a 60 meses, um terço dos de 2015. A regressão não depende do desfecho e usa todos.
+\end{itemize}
+
+\subsection{Síntese}
+
+A regressão cumpre o critério de sucesso na validação e no teste. O erro cresce com a distância ao treino, sobretudo por um desvio de nível nos preços, o que pede retreino frequente. A classificação cumpre o critério na validação; no teste, cumpre-o no F1 macro mas não na AUC, onde o grau da LendingClub de 2015 é ligeiramente melhor. Ordena o risco de forma estável, mas a percentagem assinalada desloca-se ao longo do ano e pesa muito mais sobre os rendimentos baixos. Estes três pontos (retreino, revisão do limiar e controlo dos falsos alarmes por rendimento) passam para o plano de operacionalização.

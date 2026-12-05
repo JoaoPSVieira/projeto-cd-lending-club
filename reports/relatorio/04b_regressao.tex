@@ -1,0 +1,64 @@
+% Regressão: taxa de juro em T0 (Parte 2, bloco 4). Rascunho do João.
+\subsection{Regressão: taxa de juro no momento do pedido}
+\label{sec:regressao}
+
+A coorte da regressão tem 370\,278 empréstimos de 2013--2014 e 90 colunas de entrada, que o pipeline transforma em 99. Os seis folds treinam com 53\,350 a 296\,180 empréstimos e validam um trimestre cada (37\,562 a 74\,098 empréstimos). A grelha completa, com 252 ajustes, demorou 33 minutos de treino.
+
+\textbf{Comparação.} A Tabela~\ref{tab:reg-cv} mostra a melhor configuração de cada modelo. Todos os modelos aprendidos ficam claramente abaixo das duas \textit{baselines}: o melhor, o LightGBM, reduz o MAE em 31,8\% face à mediana por prazo, que já separa a taxa em mais de 4 p.p. Os quatro melhores (LightGBM, MLP, Ridge e Random Forest) ficam a 0,11 p.p. uns dos outros, bem dentro da variação entre folds. A ordem dos modelos é a esperada: os que combinam muitas variáveis e captam não linearidades (LightGBM e MLP) ganham por pouco a um modelo linear bem regularizado, e a árvore isolada e o kNN ficam atrás.
+
+\begin{table*}[!t]
+\caption{Regressão: melhor configuração de cada modelo na validação cruzada (6 folds trimestrais, 2013--2014). Média $\pm$ desvio-padrão entre folds; melhoria do MAE face à mediana por prazo; tempo médio de treino por ajuste}
+\label{tab:reg-cv}
+\centering
+\begin{tabular}{|l|l|c|c|c|r|r|}
+\hline
+Modelo & Melhor configuração & MAE (p.p.) & RMSE (p.p.) & R$^2$ & Melhoria & Treino (s) \\
+\hline
+LightGBM & taxa 0,05; 63 folhas & $2{,}144 \pm 0{,}419$ & $2{,}697 \pm 0{,}494$ & $0{,}603 \pm 0{,}157$ & 31,8\% & 7,8 \\
+MLP & 256--128--64; taxa $3 \times 10^{-4}$ & $2{,}165 \pm 0{,}346$ & $2{,}723 \pm 0{,}414$ & $0{,}600 \pm 0{,}141$ & 31,2\% & 40,9 \\
+Ridge & $\alpha = 10$ & $2{,}221 \pm 0{,}332$ & $2{,}776 \pm 0{,}388$ & $0{,}587 \pm 0{,}133$ & 29,4\% & 0,3 \\
+Random Forest & 0,3$p$ variáveis; folha $\geq 10$ & $2{,}257 \pm 0{,}292$ & $2{,}821 \pm 0{,}329$ & $0{,}576 \pm 0{,}121$ & 28,2\% & 24,6 \\
+Árvore & profundidade 12; folha $\geq 50$ & $2{,}445 \pm 0{,}290$ & $3{,}078 \pm 0{,}328$ & $0{,}496 \pm 0{,}131$ & 22,3\% & 9,2 \\
+kNN & $k = 31$; pesos $1/d$ & $2{,}490 \pm 0{,}153$ & $3{,}176 \pm 0{,}162$ & $0{,}471 \pm 0{,}075$ & 20,8\% & 0,1 \\
+Mediana por prazo & --- & $3{,}144 \pm 0{,}196$ & $3{,}929 \pm 0{,}194$ & $0{,}195 \pm 0{,}056$ & 0,0\% & 0,0 \\
+Mediana & --- & $3{,}512 \pm 0{,}162$ & $4{,}404 \pm 0{,}151$ & $-0{,}011 \pm 0{,}019$ & $-11{,}7$\% & 0,0 \\
+\hline
+\end{tabular}
+\end{table*}
+
+\textbf{Afinação.} O efeito dos hiperparâmetros é desigual (notebook 04b, secção 4):
+\begin{itemize}
+  \item a profundidade é o que mais pesa na árvore: o MAE desce de 2,715 com profundidade 4 para 2,445 com profundidade 12;
+  \item o Ridge é indiferente à regularização: o MAE é 2,221 para todos os $\alpha$ de $10^{-3}$ a $10^{2}$, porque com centenas de milhares de exemplos e 99 colunas a penalização quase não mexe nos coeficientes;
+  \item nas seis configurações do LightGBM, o MAE só varia entre 2,144 e 2,172;
+  \item na MLP, a arquitetura mais profunda e a taxa de aprendizagem menor são as melhores (2,165, contra 2,207 a 2,215 com uma camada);
+  \item na Random Forest, 30\% das variáveis por divisão é melhor do que $\sqrt{p}$ (2,257 contra 2,307).
+\end{itemize}
+
+\textbf{Variação ao longo do tempo.} O MAE de todos os modelos aprendidos sobe de trimestre para trimestre (Fig.~\ref{fig:reg-folds}): o do LightGBM passa de 1,495 em 2013T3 para 2,777 em 2014T4. A \textit{baseline} não tem esta tendência (3,375 e 3,297), por isso o aumento não vem de as taxas serem mais difíceis de prever, mas de a relação entre o perfil e a taxa mudar mais depressa do que o treino a acompanha. É por isso que o desvio entre folds é grande. A MLP é melhor do que o LightGBM em quatro dos seis trimestres, incluindo os três mais recentes. Pela regra fixada na Parte~1 (o MAE médio), o modelo escolhido é o LightGBM, com 0,021 p.p. de vantagem sobre a MLP, uma diferença bem menor do que um desvio-padrão; é também mais rápido e determinístico.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{sections/figures/mod_reg_mae_por_fold.png}
+\caption{Regressão: MAE de cada trimestre de validação, na melhor configuração de cada modelo.}
+\label{fig:reg-folds}
+\end{figure}
+
+\textbf{Custo computacional.} Os 33 minutos de treino dividem-se por 18,8 na MLP, 6,1 na Random Forest, 4,8 na árvore, 3,3 no LightGBM e menos de um minuto no Ridge e no kNN. No kNN, o custo está na previsão: 44~s por ajuste, em média, contra menos de 0,4~s nos outros modelos. Todas as famílias couberam no orçamento de uma hora fixado na Parte~1, sem ser preciso substituir a grelha por uma procura aleatória.
+
+\textbf{Interpretação.} Tudo o que se segue usa as previsões fora do fold, nunca o teste.
+\begin{itemize}
+  \item \textit{Importância por permutação} (LightGBM, último fold, 20\,000 empréstimos, 3 repetições). A coluna que mais pesa é o prazo: baralhá-la aumenta o MAE em 0,72 p.p. Seguem-se o montante (0,20), o FICO (0,19), a finalidade (0,19) e o rendimento (0,11). Isto é coerente com a análise exploratória, em que a taxa dependia sobretudo do prazo e da qualidade do crédito, e nenhuma coluna inesperada aparece à frente, o que seria sinal de fuga de informação.
+  \item \textit{Coeficientes do Ridge} (colunas padronizadas). As categorias da finalidade têm os maiores efeitos, de $-3{,}1$ p.p. em \textit{credit\_card} a $+2{,}9$ em \textit{small\_business}. O prazo vale $+1{,}8$ p.p. por desvio-padrão, e o rácio entre o montante e o rendimento $+1{,}1$.
+  \item \textit{Erro por sub-grau} (Fig.~\ref{fig:reg-subgrau}). O sub-grau não é preditor, porque é atribuído depois do pedido, mas serve para diagnóstico. O modelo puxa as taxas para o meio: sobrestima de 1,5 a 2,4 p.p. os sub-graus A e subestima de 3 a 4 p.p. os F e G. Parte da informação com que a LendingClub fixa o sub-grau não está nas variáveis disponíveis em T0.
+  \item \textit{Erro ao longo do tempo.} O resíduo médio (previsto menos real) está perto de zero em 2013T3 e chega a $+1{,}6$ a $+1{,}9$ p.p. nos últimos três meses de 2014: o modelo já começava a prever acima do que a LendingClub cobrava. A Secção~\ref{sec:avaliacao} mostra que esta tendência continua em 2015.
+\end{itemize}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\linewidth]{sections/figures/mod_reg_vies_subgrau.png}
+\caption{Regressão (LightGBM): resíduo médio, previsto menos real, por sub-grau, nas previsões fora do fold.}
+\label{fig:reg-subgrau}
+\end{figure}
+
+\textbf{Período 2016--2018.} A Parte~1 deixou para rever a decisão de não usar 2016--2018 na regressão. Mantém-se, pelas duas razões então indicadas: as duas tarefas supervisionadas ficam com o mesmo período de teste, e o orçamento de computação não aumenta. A avaliação final reforça, ainda assim, o interesse desses anos: o erro cresce com a distância ao treino, por isso, em produção, o modelo deve ser treinado de novo com os empréstimos mais recentes (Secção~\ref{sec:avaliacao}).
